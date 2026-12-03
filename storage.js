@@ -11,6 +11,7 @@
     geminiModel: 'gemini-2.5-flash',
     speechLang: 'uz-UZ',
     theme: 'dark',
+    micGain: 2.2,
   };
 
   const DB_NAME = 'maruza_ai_audio_db';

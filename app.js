@@ -23,9 +23,11 @@
     timerInterval: null,
     elapsedSeconds: 0,
 
-    // Audio visualizer
+    // Audio visualizer & sensitivity boost
     audioCtx: null,
     analyser: null,
+    gainNode: null,
+    processedNode: null,
     rafId: null,
 
     // Web Speech API
@@ -51,11 +53,27 @@
     applyTheme(state.settings.theme);
     updateModeBadge();
     syncSettingsForm();
+    syncMicGainUi();
     renderHistory();
     bindEvents();
     checkSpeechSupport();
     updateWordCount();
     drawIdleWaveform();
+  }
+
+  function formatGainLabel(val) {
+    const num = Number(val) || 2.2;
+    if (num <= 1.3) return `${num.toFixed(1)}x • Yaqin`;
+    if (num >= 3.2) return `${num.toFixed(1)}x • Uzoq masofa`;
+    return `${num.toFixed(1)}x • Auditoriya`;
+  }
+
+  function syncMicGainUi() {
+    const val = Number(state.settings.micGain) || 2.2;
+    const slider = $('micGainSlider');
+    const label = $('micGainValue');
+    if (slider) slider.value = String(val);
+    if (label) label.textContent = formatGainLabel(val);
   }
 
   // --- Theme & Mode ---
@@ -234,8 +252,8 @@
         const res = event.results[i];
         const alt = res[0];
         if (!alt || !alt.transcript) continue;
-        // Skip very low-confidence acoustic guesses (music/noise hallucinations)
-        if (typeof alt.confidence === 'number' && alt.confidence > 0 && alt.confidence < 0.32) {
+        // Skip only extremely low-confidence noise guesses so distant quiet words still come through
+        if (typeof alt.confidence === 'number' && alt.confidence > 0 && alt.confidence < 0.15) {
           continue;
         }
         const text = cleanSpeechText(alt.transcript);
@@ -311,7 +329,7 @@
           if (state.isRecording && !state.isPaused && !state.speechFatalError) {
             spawnSpeechSession();
           }
-        }, 160);
+        }, 80);
       } else {
         setSpeechStatusBadge('', false);
       }
@@ -357,6 +375,16 @@
   }
 
   function encodeWav16k(chunks, totalSamples) {
+    // Smart speech peak normalization so faint distant speech stays clear
+    let peak = 0;
+    for (const chunk of chunks) {
+      for (let i = 0; i < chunk.length; i++) {
+        const a = Math.abs(chunk[i]);
+        if (a > peak) peak = a;
+      }
+    }
+    const normScale = peak > 0.012 && peak < 0.72 ? Math.min(3.8, 0.78 / peak) : 1;
+
     const buffer = new ArrayBuffer(44 + totalSamples * 2);
     const view = new DataView(buffer);
     const writeStr = (offset, str) => {
@@ -380,7 +408,7 @@
     let offset = 44;
     for (const chunk of chunks) {
       for (let i = 0; i < chunk.length; i++) {
-        const s = Math.max(-1, Math.min(1, chunk[i]));
+        const s = Math.max(-1, Math.min(1, chunk[i] * normScale));
         view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
         offset += 2;
       }
@@ -409,7 +437,7 @@
     const runId = state.liveAiRunId;
     const TARGET_SAMPLES = 16000 * 10; // 10 seconds at 16kHz
 
-    const source = state.audioCtx.createMediaStreamSource(state.mediaStream);
+    const inputNode = state.processedNode || state.audioCtx.createMediaStreamSource(state.mediaStream);
     const processor = state.audioCtx.createScriptProcessor(4096, 1, 1);
     const silentGain = state.audioCtx.createGain();
     silentGain.gain.value = 0;
@@ -430,7 +458,7 @@
       }
     };
 
-    source.connect(processor);
+    inputNode.connect(processor);
     processor.connect(silentGain);
     silentGain.connect(state.audioCtx.destination);
     state.pcmProcessor = processor;
@@ -439,7 +467,7 @@
   }
 
   function enqueueLiveAiChunk(chunks, sampleCount, runId) {
-    if (computeRms(chunks) < 0.008) return;
+    if (computeRms(chunks) < 0.0022) return;
     const wavBlob = encodeWav16k(chunks, sampleCount);
 
     state.liveAiQueue = state.liveAiQueue.then(async () => {
