@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="uz" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ma'ruza AI — Talabalar uchun aqlli konspekt yordamchisi</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Ambient Aurora Glow -->
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="aurora-orb orb-1"></div>
+    <div class="aurora-orb orb-2"></div>
+    <div class="aurora-orb orb-3"></div>
+    <div class="grid-overlay"></div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="sidebarToggleBtn" class="icon-btn mobile-only" aria-label="Yon panelni ochish" title="Tarix">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M3 6h18M3 12h18M3 18h18" stroke-linecap="round"/>
+          </svg>
+        </button>
+        <div class="brand">
+          <div class="brand-logo" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+              <line x1="12" y1="19" x2="12" y2="22"/>
+            </svg>
+          </div>
+          <div>
+            <span class="brand-name">Ma'ruza <span class="gradient-text">AI</span></span>
+            <span class="brand-sub">Talabalar uchun aqlli konspekt studiyasi</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <button id="modeBadgeBtn" class="mode-pill" title="Tahlil rejimini sozlash">
+          <span class="status-dot"></span>
+          <span id="modeBadgeText">Lokal rejim</span>
+        </button>
+
+        <button id="newLectureBtn" class="btn btn-primary btn-sm btn-glow">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+          </svg>
+          <span>Yangi dars</span>
+        </button>
+
+        <button id="themeToggleBtn" class="icon-btn" aria-label="Mavzuni almashtirish" title="Tungi / Yorug' rejim">
+          <svg id="sunIcon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+          <svg id="moonIcon" class="hidden" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+        </button>
+
+        <button id="settingsBtn" class="icon-btn" aria-label="Sozlamalar" title="Sozlamalar (Gemini API)">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="main-layout">
+      <!-- Sidebar: Lecture History -->
+      <aside id="sidebar" class="sidebar">
+        <div class="sidebar-header">
+          <div class="sidebar-title-wrap">
+            <span class="sidebar-dot"></span>
+            <h2>Darslar tarixi</h2>
+          </div>
+          <span id="historyCount" class="badge">0</span>
+        </div>
+
+        <div class="sidebar-search">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+          </svg>
+          <input id="historySearchInput" type="search" placeholder="Fan yoki mavzu qidirish..." />
+        </div>
+
+        <div id="historyList" class="history-list">
+          <!-- Populated dynamically -->
+        </div>
+
+        <div class="sidebar-footer">
+          <button id="loadDemoSidebarBtn" class="btn btn-secondary btn-full">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polygon points="5 3 19 12 5 21 5 3"/>
+            </svg>
+            <span>Demo ma'ruzani ko‘rish</span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- Backdrop for mobile sidebar -->
+      <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
+
+      <!-- Main Content -->
+      <main class="workspace">
+        <!-- Studio View (Bento Grid) -->
+        <section id="studioView" class="studio-view">
+          <!-- Hero Banner -->
+          <div class="studio-hero">
+            <div class="hero-copy">
+              <div class="eyebrow-pill">
+                <span class="pulse-mini"></span>
+                <span>Jonli tinglash + AI tahlil</span>
+              </div>
+              <h1>
+                Ustoz gapiradi — <span class="gradient-text">Ma'ruza AI</span> konspekt va vazifalarni ajratadi
+              </h1>
+              <p class="muted">
+                Dars paytida shoshilib yozishga hojat yo‘q. Mikrofonni yoqing yoki audioni yuklang: dars tugagach to‘liq matn,
+                <strong>uyga vazifa</strong>, <strong>mustaqil ish</strong> va <strong>imtihon eslatmalari</strong> tayyor bo‘ladi.
+              </p>
+            </div>
+
+            <!-- Quick Bento Stats + Demo CTA -->
+            <div class="hero-bento-side">
+              <div class="mini-stat-grid">
+                <div class="mini-stat glass-card">
+                  <span class="mini-stat-label">Saqlangan darslar</span>
+                  <strong id="statTotalLectures" class="mini-stat-val">0</strong>
+                </div>
+                <div class="mini-stat glass-card">
+                  <span class="mini-stat-label">Faol vazifalar</span>
+                  <strong id="statPendingTasks" class="mini-stat-val accent-amber">0</strong>
+                </div>
+              </div>
+              <button id="demoQuickBtn" class="demo-spotlight-btn">
+                <span class="demo-spark">✨</span>
+                <span class="demo-text">
+                  <strong>Demo ma'ruzani sinab ko‘rish</strong>
+                  <small>1 bosishda tayyor natijani ko‘ring</small>
+                </span>
+                <span class="demo-arrow">→</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Metadata Pills -->
+          <div class="meta-bar glass-card">
+            <div class="field-pill">
+              <span class="field-icon">📚</span>
+              <div class="field-inner">
+                <label for="subjectInput">Fan nomi</label>
+                <input id="subjectInput" type="text" placeholder="Masalan: Sun'iy intellekt asoslari" />
+              </div>
+            </div>
+            <div class="field-pill">
+              <span class="field-icon">👨‍🏫</span>
+              <div class="field-inner">
+                <label for="teacherInput">Ustoz ismi (ixtiyoriy)</label>
+                <input id="teacherInput" type="text" placeholder="Masalan: Prof. A. Karimov" />
+              </div>
+            </div>
+            <div class="field-pill">
+              <span class="field-icon">🎓</span>
+              <div class="field-inner">
+                <label for="lessonTypeSelect">Dars turi</label>
+                <select id="lessonTypeSelect">
+                  <option value="Ma'ruza">Ma'ruza</option>
+                  <option value="Amaliyot">Amaliyot / Seminar</option>
+                  <option value="Laboratoriya">Laboratoriya</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Studio Split Grid: Recorder Stage + Live Transcript -->
+          <div class="studio-bento-grid">
+            <!-- Recorder Stage Card -->
+            <div class="glass-card recorder-panel" id="recorderPanel">
+              <div class="recorder-status-row">
+                <div class="rec-indicator" id="recIndicator">
+                  <span class="rec-dot"></span>
+                  <span id="recStateText">Tinglashga tayyor</span>
+                </div>
+                <div class="rec-timer" id="recTimer">00:00:00</div>
+              </div>
+
+              <!-- Central Interactive Mic Halo -->
+              <div class="mic-stage">
+                <div class="mic-halo" id="micHalo">
+                  <div class="mic-ring ring-outer"></div>
+                  <div class="mic-ring ring-inner"></div>
+                  <button id="startRecBtn" class="mic-orb-btn" title="Ma'ruzani boshlash">
+                    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+                      <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+                      <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                      <line x1="12" y1="19" x2="12" y2="22"/>
+                    </svg>
+                    <span>Boshlash</span>
+                  </button>
+                  <button id="finishRecBtn" class="mic-orb-btn orb-finish hidden" title="Darsni tugatish va tahlil">
+                    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                      <polyline points="20 6 9 17 4 12"/>
+                    </svg>
+                    <span>Tugatish</span>
+                  </button>
+                </div>
+
+                <div class="stage-controls">
+                  <button id="pauseRecBtn" class="btn btn-secondary btn-sm hidden">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                      <rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>
+                    </svg>
+                    <span id="pauseBtnText">Pauza</span>
+                  </button>
+
+                  <label class="btn btn-secondary btn-sm upload-btn" title="Telefonda yozilgan audioni yuklash">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                      <polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+                    </svg>
+                    <span>Audio fayl yuklash</span>
+                    <input id="audioFileInput" type="file" accept="audio/*,.mp3,.wav,.m4a,.webm,.ogg" hidden />
+                  </label>
+                </div>
+              </div>
+
+              <!-- Live Waveform Canvas -->
+              <div class="waveform-wrap">
+                <canvas id="waveformCanvas" width="760" height="76"></canvas>
+                <div id="waveformPlaceholder" class="waveform-placeholder">
+                  Ovoz to‘lqinlari jonli tarzda shu yerda aks etadi
+                </div>
+              </div>
+
+              <div id="uploadedFileInfo" class="uploaded-file-bar hidden">
+                <div class="uploaded-file-meta">
+                  <span class="file-chip">🎵 Audio</span>
+                  <span id="uploadedFileName">lecture.m4a</span>
+                  <span id="uploadedFileSize" class="muted"></span>
+                </div>
+                <div class="uploaded-file-actions">
+                  <button id="analyzeUploadedBtn" class="btn btn-success btn-sm">Tahlil qilish</button>
+                  <button id="clearUploadBtn" class="icon-btn" title="Bekor qilish">✕</button>
+                </div>
+              </div>
+
+              <div id="speechSupportNote" class="info-banner hidden"></div>
+            </div>
+
+            <!-- Live Transcript / Manual Text Area -->
+            <div class="glass-card live-transcript-box">
+              <div class="box-header">
+                <div class="box-title-group">
+                  <h3>Jonli matn / Qoralama</h3>
+                  <span id="speechLangBadge" class="chip">O‘zbekcha (uz-UZ)</span>
+                  <span id="speechStatusBadge" class="chip hidden">🎙 Tayyor</span>
+                </div>
+                <div class="box-actions">
+                  <button id="clearDraftBtn" class="btn btn-ghost btn-xs">Tozalash</button>
+                  <button id="analyzeTextBtn" class="btn btn-primary btn-sm btn-glow">Vazifalarni ajratish</button>
+                </div>
+              </div>
+              <textarea
+                id="liveTranscriptInput"
+                rows="11"
+                placeholder="Dars boshlanganda ustoz gaplari shu yerda jonli yozilib boradi. Shuningdek, qo‘lda qayd kiritishingiz yoki tayyor ma'ruza matnini joylashtirib tahlil qilishingiz mumkin..."
+              ></textarea>
+              <div class="transcript-footer">
+                <span id="wordCountText" class="mono-pill">0 ta so‘z</span>
+                <span class="muted">💡 Aniq o‘zbekcha transkripsiya uchun ⚙ Sozlamalarda Gemini API kiriting</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Processing Overlay Card -->
+        <section id="processingView" class="processing-view hidden">
+          <div class="glass-card processing-card">
+            <div class="orbit-loader">
+              <div class="orbit-ring"></div>
+              <div class="orbit-core">AI</div>
+            </div>
+            <h2 id="processingTitle">Ma'ruza tahlil qilinmoqda...</h2>
+            <p id="processingDesc" class="muted">
+              Ustoz nutqi matnga o‘girilmoqda hamda uyga vazifa, mustaqil ish va muhim joylar ajratilmoqda.
+            </p>
+          </div>
+        </section>
+
+        <!-- Result View (Post-lecture Dashboard) -->
+        <section id="resultView" class="result-view hidden">
+          <!-- Result Header -->
+          <div class="glass-card result-header-card">
+            <div class="result-top">
+              <div>
+                <div class="result-badges">
+                  <span id="resTypeBadge" class="chip chip-primary">Ma'ruza</span>
+                  <span id="resModeBadge" class="chip">Gemini AI</span>
+                  <span id="resDateText" class="muted"></span>
+                  <span id="resDurationText" class="mono-pill"></span>
+                </div>
+                <h1 id="resSubjectTitle">Fan nomi</h1>
+                <p id="resTeacherText" class="muted"></p>
+              </div>
+              <div class="result-actions">
+                <button id="copyTelegramBtn" class="btn btn-secondary btn-sm" title="Telegram yoki qaydlar uchun nusxalash">
+                  📋 Nusxalash
+                </button>
+                <button id="downloadMdBtn" class="btn btn-secondary btn-sm" title="Markdown fayl sifatida yuklab olish">
+                  ⬇ .MD yuklash
+                </button>
+                <button id="printBtn" class="btn btn-secondary btn-sm" title="Chop etish yoki PDF saqlash">
+                  🖨 PDF / Chop
+                </button>
+                <button id="reanalyzeBtn" class="btn btn-ghost btn-sm" title="Qayta tahlil qilish">
+                  🔄 Qayta tahlil
+                </button>
+              </div>
+            </div>
+
+            <!-- Audio Playback if recorded/uploaded -->
+            <div id="audioPlayerBar" class="audio-player-bar hidden">
+              <span class="audio-label">🎙 Dars audiosi:</span>
+              <audio id="resultAudioPlayer" controls></audio>
+              <a id="downloadAudioLink" class="btn btn-ghost btn-xs" download="maruza-audio.webm">Audioni yuklash</a>
+            </div>
+          </div>
+
+          <!-- Hero Extracted Bento Cards -->
+          <div class="extracts-grid">
+            <!-- Homework Card -->
+            <div class="glass-card extract-card card-homework">
+              <div class="extract-header">
+                <div class="extract-title-wrap">
+                  <div class="extract-icon-badge badge-amber">📝</div>
+                  <div>
+                    <h3>Uyga vazifa</h3>
+                    <span class="extract-sub">Keyingi darsgacha bajariladi</span>
+                  </div>
+                </div>
+                <span id="homeworkCount" class="count-pill pill-amber">0</span>
+              </div>
+              <div class="progress-track">
+                <div id="homeworkProgressFill" class="progress-fill fill-amber" style="width: 0%"></div>
+              </div>
+              <div id="homeworkList" class="task-list"></div>
+            </div>
+
+            <!-- Independent Work Card -->
+            <div class="glass-card extract-card card-independent">
+              <div class="extract-header">
+                <div class="extract-title-wrap">
+                  <div class="extract-icon-badge badge-purple">🎓</div>
+                  <div>
+                    <h3>Mustaqil ish</h3>
+                    <span class="extract-sub">Taqdimot, referat, loyiha</span>
+                  </div>
+                </div>
+                <span id="independentCount" class="count-pill pill-purple">0</span>
+              </div>
+              <div class="progress-track">
+                <div id="independentProgressFill" class="progress-fill fill-purple" style="width: 0%"></div>
+              </div>
+              <div id="independentList" class="task-list"></div>
+            </div>
+
+            <!-- Key Points / Exam Hints Card -->
+            <div class="glass-card extract-card card-important">
+              <div class="extract-header">
+                <div class="extract-title-wrap">
+                  <div class="extract-icon-badge badge-emerald">⭐</div>
+                  <div>
+                    <h3>Muhim joylar</h3>
+                    <span class="extract-sub">Imtihon, ta'rif va qoidalar</span>
+                  </div>
+                </div>
+                <span id="importantCount" class="count-pill pill-emerald">0</span>
+              </div>
+              <div id="importantList" class="important-list"></div>
+            </div>
+          </div>
+
+          <!-- Detailed Tabs -->
+          <div class="glass-card tabs-card">
+            <div class="tabs-bar">
+              <div class="tabs-nav" role="tablist">
+                <button class="tab-btn active" data-tab="summaryTab" role="tab">📌 Tuzilgan konspekt</button>
+                <button class="tab-btn" data-tab="transcriptTab" role="tab">📄 To‘liq matn</button>
+                <button class="tab-btn" data-tab="notesTab" role="tab">✏️ Shaxsiy qaydlar</button>
+              </div>
+            </div>
+
+            <!-- Tab 1: Summary & Structured Topics -->
+            <div id="summaryTab" class="tab-panel active">
+              <div class="summary-block">
+                <h4>Qisqa xulosa</h4>
+                <p id="resSummaryText" class="summary-text"></p>
+              </div>
+              <div class="topics-block">
+                <h4>Mavzular bo‘yicha konspekt xaritasi</h4>
+                <div id="resTopicsList" class="topics-timeline"></div>
+              </div>
+            </div>
+
+            <!-- Tab 2: Full Transcript with Search & Highlights -->
+            <div id="transcriptTab" class="tab-panel hidden">
+              <div class="transcript-toolbar">
+                <div class="search-inline">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                  </svg>
+                  <input id="transcriptSearchInput" type="search" placeholder="Matn ichidan so‘z qidirish..." />
+                </div>
+                <div class="legend-group">
+                  <span class="legend-item"><i class="swatch swatch-amber"></i> Uyga vazifa</span>
+                  <span class="legend-item"><i class="swatch swatch-purple"></i> Mustaqil ish</span>
+                  <span class="legend-item"><i class="swatch swatch-emerald"></i> Muhim joy</span>
+                </div>
+              </div>
+              <div id="highlightedTranscript" class="transcript-content"></div>
+            </div>
+
+            <!-- Tab 3: Personal Student Notes -->
+            <div id="notesTab" class="tab-panel hidden">
+              <p class="muted" style="margin-bottom: 10px;">
+                Dars bo‘yicha o‘zingizning qo‘shimcha eslatmalaringizni yozib qo‘ying (avtomatik saqlanadi):
+              </p>
+              <textarea
+                id="personalNotesInput"
+                rows="8"
+                placeholder="Masalan: Ustoz doskaga chizgan sxema 45-betda bor ekan..."
+              ></textarea>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="modal-card glass-card">
+      <div class="modal-header">
+        <h2 id="settingsTitle">Sozlamalar</h2>
+        <button id="closeSettingsBtn" class="icon-btn" aria-label="Yopish">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label for="geminiKeyInput">Gemini API kaliti (ixtiyoriy, lekin tavsiya etiladi)</label>
+          <input
+            id="geminiKeyInput"
+            type="password"
+            placeholder="AIzaSy..."
+            autocomplete="off"
+          />
+          <small class="help-text">
+            Kalit faqat sizning brauzeringizda (<code>localStorage</code>) saqlanadi. Kalit bo‘lsa, audio to‘g‘ridan-to‘g‘ri
+            Gemini AI orqali o‘zbek tilida yuqori aniqlikda matnga aylantiriladi va vazifalar ajratiladi.
+            Kalitsiz esa brauzerning jonli nutq aniqlagichi va lokal tahlil ishlaydi.
+          </small>
+        </div>
+
+        <div class="field">
+          <label for="geminiModelSelect">Gemini modeli</label>
+          <select id="geminiModelSelect">
+            <option value="gemini-2.5-flash">gemini-2.5-flash (Tez va aniq — Tavsiya etiladi)</option>
+            <option value="gemini-2.5-pro">gemini-2.5-pro (Murakkab ilmiy ma'ruzalar uchun)</option>
+            <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="speechLangSelect">Jonli tinglash tili (Web Speech API)</label>
+          <select id="speechLangSelect">
+            <option value="uz-UZ">O‘zbek tili (uz-UZ)</option>
+            <option value="ru-RU">Rus tili (ru-RU)</option>
+            <option value="en-US">Ingliz tili (en-US)</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="clearApiKeyBtn" class="btn btn-ghost">Kalitni o‘chirish</button>
+        <button id="saveSettingsBtn" class="btn btn-primary btn-glow">Saqlash</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast notification -->
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="storage.js" defer></script>
+  <script src="analyzer.js" defer></script>
+  <script src="app.js" defer></script>
+</body>
+</html>
