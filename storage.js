@@ -8,34 +8,57 @@
 
   const DEFAULT_SETTINGS = {
     geminiApiKey: '',
-    geminiModel: 'gemini-2.5-flash',
+    geminiModel: 'gemini-flash-latest',
     speechLang: 'uz-UZ',
     theme: 'dark',
-    micGain: 2.2,
+    micGain: 3.5,
   };
+
+  const MIC_GAIN_MIN = 1;
+  const MIC_GAIN_MAX = 8;
+
+  function clampGain(value) {
+    const num = Number(value);
+    if (!Number.isFinite(num) || num <= 0) return DEFAULT_SETTINGS.micGain;
+    return Math.min(MIC_GAIN_MAX, Math.max(MIC_GAIN_MIN, num));
+  }
+
+  function preferredTheme() {
+    try {
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  }
 
   const DB_NAME = 'maruza_ai_audio_db';
   const DB_VERSION = 1;
   const AUDIO_STORE = 'audio_blobs';
 
   function loadSettings() {
+    const defaults = { ...DEFAULT_SETTINGS, theme: preferredTheme() };
     try {
       const raw = localStorage.getItem(STORAGE_KEYS.SETTINGS);
-      if (!raw) return { ...DEFAULT_SETTINGS };
-      return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+      if (!raw) return defaults;
+      const merged = { ...defaults, ...JSON.parse(raw) };
+      // Eski standart qiymat (2.2) yangi, sezgirroq standartga almashtiriladi
+      if (merged.micGain === 2.2) merged.micGain = DEFAULT_SETTINGS.micGain;
+      // Eski standart model Google tomonidan o'chirilgan bo'lishi mumkin
+      if (merged.geminiModel === 'gemini-2.5-flash') merged.geminiModel = DEFAULT_SETTINGS.geminiModel;
+      merged.micGain = clampGain(merged.micGain);
+      return merged;
     } catch {
-      return { ...DEFAULT_SETTINGS };
+      return defaults;
     }
   }
 
   function saveSettings(settings) {
+    const merged = { ...DEFAULT_SETTINGS, ...settings };
+    merged.micGain = clampGain(merged.micGain);
     try {
-      const merged = { ...DEFAULT_SETTINGS, ...settings };
       localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(merged));
-      return merged;
-    } catch {
-      return settings;
-    }
+    } catch {}
+    return merged;
   }
 
   function loadLectures() {
@@ -66,8 +89,9 @@
     } else {
       lectures.unshift(lecture);
     }
-    saveLectures(lectures);
-    return lectures;
+    const ok = saveLectures(lectures);
+    // ok === false bo'lsa, brauzer xotirasi to'lgan va dars saqlanmagan
+    return { lectures, ok };
   }
 
   function deleteLecture(id) {
@@ -144,7 +168,18 @@
     });
   }
 
+  // Brauzer xotirani o'z-o'zidan tozalab yubormasligi uchun doimiy saqlashni so'raydi
+  async function requestPersistence() {
+    try {
+      if (navigator.storage && navigator.storage.persist) {
+        return await navigator.storage.persist();
+      }
+    } catch {}
+    return false;
+  }
+
   global.MaruzaStorage = {
+    requestPersistence,
     loadSettings,
     saveSettings,
     loadLectures,

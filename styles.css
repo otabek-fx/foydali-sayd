@@ -1792,3 +1792,17 @@ textarea:focus,
     grid-template-columns: 1fr;
   }
 }
+
+
+/* --- Klaviatura fokusi (a11y) --- */
+.history-item:focus-visible,
+.tab-btn:focus-visible {
+  outline: 2px solid #22d3ee;
+  outline-offset: 2px;
+}
+
+/* Qidiruv va semantik yoritish bir vaqtda bo'lganda qidiruv ko'rinib turadi */
+mark.hl-search {
+  outline: 2px solid #fbbf24;
+  outline-offset: 0;
+}

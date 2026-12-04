@@ -247,13 +247,13 @@
               <div class="sensitivity-bar">
                 <div class="sensitivity-top">
                   <label for="micGainSlider">🎙 Eshitish sezgirligi (kuchaytirish)</label>
-                  <span id="micGainValue" class="mono-pill">2.2x • Auditoriya</span>
+                  <span id="micGainValue" class="mono-pill">3.5x • Auditoriya</span>
                 </div>
-                <input id="micGainSlider" type="range" min="1" max="4" step="0.2" value="2.2" />
+                <input id="micGainSlider" type="range" min="1" max="8" step="0.5" value="3.5" />
                 <div class="sensitivity-hints">
                   <span>1.0x Yaqin</span>
-                  <span>2.2x Auditoriya</span>
-                  <span>4.0x Uzoq masofa</span>
+                  <span>3.5x Auditoriya</span>
+                  <span>8.0x Juda past ovoz</span>
                 </div>
               </div>
 
@@ -409,14 +409,14 @@
           <div class="glass-card tabs-card">
             <div class="tabs-bar">
               <div class="tabs-nav" role="tablist">
-                <button class="tab-btn active" data-tab="summaryTab" role="tab">📌 Tuzilgan konspekt</button>
-                <button class="tab-btn" data-tab="transcriptTab" role="tab">📄 To‘liq matn</button>
-                <button class="tab-btn" data-tab="notesTab" role="tab">✏️ Shaxsiy qaydlar</button>
+                <button class="tab-btn active" data-tab="summaryTab" role="tab" aria-selected="true" aria-controls="summaryTab">📌 Tuzilgan konspekt</button>
+                <button class="tab-btn" data-tab="transcriptTab" role="tab" aria-selected="false" aria-controls="transcriptTab">📄 To‘liq matn</button>
+                <button class="tab-btn" data-tab="notesTab" role="tab" aria-selected="false" aria-controls="notesTab">✏️ Shaxsiy qaydlar</button>
               </div>
             </div>
 
             <!-- Tab 1: Summary & Structured Topics -->
-            <div id="summaryTab" class="tab-panel active">
+            <div id="summaryTab" class="tab-panel active" role="tabpanel">
               <div class="summary-block">
                 <h4>Qisqa xulosa</h4>
                 <p id="resSummaryText" class="summary-text"></p>
@@ -428,7 +428,7 @@
             </div>
 
             <!-- Tab 2: Full Transcript with Search & Highlights -->
-            <div id="transcriptTab" class="tab-panel hidden">
+            <div id="transcriptTab" class="tab-panel hidden" role="tabpanel">
               <div class="transcript-toolbar">
                 <div class="search-inline">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -446,7 +446,7 @@
             </div>
 
             <!-- Tab 3: Personal Student Notes -->
-            <div id="notesTab" class="tab-panel hidden">
+            <div id="notesTab" class="tab-panel hidden" role="tabpanel">
               <p class="muted" style="margin-bottom: 10px;">
                 Dars bo‘yicha o‘zingizning qo‘shimcha eslatmalaringizni yozib qo‘ying (avtomatik saqlanadi):
               </p>
@@ -487,11 +487,15 @@
 
         <div class="field">
           <label for="geminiModelSelect">Gemini modeli</label>
-          <select id="geminiModelSelect">
-            <option value="gemini-2.5-flash">gemini-2.5-flash (Tez va aniq — Tavsiya etiladi)</option>
-            <option value="gemini-2.5-pro">gemini-2.5-pro (Murakkab ilmiy ma'ruzalar uchun)</option>
-            <option value="gemini-2.0-flash">gemini-2.0-flash</option>
-          </select>
+          <input id="geminiModelSelect" type="text" list="geminiModelList" autocomplete="off" spellcheck="false" placeholder="gemini-flash-latest" />
+          <datalist id="geminiModelList">
+            <option value="gemini-flash-latest">Tez va aniq, eng yangi Flash (Tavsiya etiladi)</option>
+            <option value="gemini-pro-latest">Murakkab ilmiy ma'ruzalar uchun, eng yangi Pro</option>
+            <option value="gemini-2.5-flash"></option>
+            <option value="gemini-2.5-pro"></option>
+            <option value="gemini-2.0-flash"></option>
+          </datalist>
+          <small class="muted">Model xato bersa, nomini AI Studio'dagi ro‘yxatdan nusxalab yozing. Eski model o‘chirilgan bo‘lsa, ilova o‘zi <code>gemini-flash-latest</code> ga o‘tadi.</small>
         </div>
 
         <div class="field">

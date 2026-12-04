@@ -1,32 +1,113 @@
 (function (global) {
   'use strict';
 
+  // ---------------------------------------------------------------
+  // Umumiy regex yordamchilari (o'zbek tilining qo'shimchalarini hisobga oladi)
+  // ---------------------------------------------------------------
+  const APOS = "['‘’`ʻʼ]?";
+  const LETTER = "[\\p{L}'‘’`ʻʼ]";
+  const START = '(?<![\\p{L}])';
+
+  // So'z o'zagi + istalgan qo'shimcha (masalan: "yozib oling", "taqdimotni", "imtihonda")
+  function stemRegex(alternatives) {
+    return new RegExp(`${START}(?:${alternatives.join('|')})${LETTER}*`, 'iu');
+  }
+
   const UZ_MONTHS =
     'yanvar|fevral|mart|aprel|may|iyun|iyul|avgust|sentabr|sentyabr|oktabr|oktyabr|noyabr|dekabr';
+  const WEEKDAYS = 'dushanba|seshanba|chorshanba|payshanba|juma|shanba|yakshanba';
 
   const DEADLINE_PATTERNS = [
-    new RegExp(`\\b\\d{1,2}[-.\\s]+(?:${UZ_MONTHS})(?:gacha|ga)?\\b`, 'i'),
-    /\b\d{1,2}\.\d{1,2}(?:\.\d{2,4})?(?:gacha|ga)?\b/i,
-    /\b(?:keyingi|kelasi)\s+(?:dars|hafta|dushanba|seshanba|chorshanba|payshanba|juma|shanba)(?:gacha|ga)?\b/i,
-    /\b(?:dushanba|seshanba|chorshanba|payshanba|juma|shanba)\s*kun(?:i|igacha|iga)\b/i,
-    /\b(?:ertaga|indinga|shu\s+hafta\s+oxirigacha|oy\s+oxirigacha|\d+\s+kun\s+ichida)\b/i,
+    new RegExp(`(?<!\\d)\\d{1,2}\\s*[-.\\s]\\s*(?:${UZ_MONTHS})${LETTER}*`, 'iu'),
+    /(?<![\d.])\d{1,2}\.\d{1,2}\.\d{2,4}(?![\d])/u,
+    /(?<![\d.])(?:0?[1-9]|[12]\d|3[01])\.(?:0?[1-9]|1[0-2])-?(?:gacha|ga)(?![\p{L}])/iu,
+    new RegExp(`${START}(?:keyingi|kelasi)\\s+(?:dars|hafta|${WEEKDAYS})${LETTER}*`, 'iu'),
+    new RegExp(`${START}(?:${WEEKDAYS})\\s*kun${LETTER}*`, 'iu'),
+    new RegExp(
+      `${START}(?:ertaga|indinga|shu\\s+hafta\\s+oxirigacha|hafta\\s+oxirigacha|oy\\s+oxirigacha|\\d+\\s+kun\\s+ichida)${LETTER}*`,
+      'iu'
+    ),
   ];
 
-  const HOMEWORK_REGEX =
-    /\b(uyga\s+vazifa|uy\s+ishi|vazifa\s+qilib|keyingi\s+darsga|kelasi\s+darsga|tayyorlab\s+kel|yozib\s+kel|o['‘’`]?qib\s+kel|bajarib\s+kel|yechib\s+kel|ishlab\s+kel|yodlab\s+kel|mashq(?:ni|lar)?|masala(?:ni|lar)?|misol(?:ni|lar)?)\b/i;
+  // Vazifa berish fe'llari — "masala/loyiha" kabi umumiy so'zlar faqat shu bilan birga hisobga olinadi
+  const TASK_VERB = stemRegex([
+    'yech',
+    'bajar',
+    'ishlab',
+    'ishlang',
+    'yoz(?:ib|ing|gin)',
+    'tayyorla',
+    'topshir',
+    'kel(?:ing|gin)',
+    'chiz(?:ib|ing|gin)',
+    'tuz(?:ib|ing|gin)',
+    'hal\\s+qil',
+    `o${APOS}qib`,
+    'himoya',
+  ]);
+  const HW_CONTEXT = stemRegex(['kel(?:ing|gin)', 'uyda', 'uyga', 'daftarga', 'topshir', 'keyingi\\s+dars', 'kelasi\\s+dars']);
 
-  const INDEPENDENT_REGEX =
-    /\b(mustaqil\s+ish|mustaqil\s+ta['‘’`]?lim|referat|taqdimot|slayd|prezentatsiya|kurs\s+ishi|loyiha|esse|maqola|himoya\s+qil|mustaqil\s+ravishda)\b/i;
+  const HOMEWORK_STRONG = stemRegex([
+    'uyga\\s+vazifa',
+    'uy\\s+ishi',
+    'uyga\\s+topshiriq',
+    'vazifa\\s+qilib',
+    'vazifa\\s+sifatida',
+    'keyingi\\s+darsga',
+    'kelasi\\s+darsga',
+    'keyingi\\s+darsgacha',
+    'kelasi\\s+darsgacha',
+    'tayyorlab\\s+kel',
+    'yozib\\s+kel',
+    `o${APOS}qib\\s+kel`,
+    'bajarib\\s+kel',
+    'yechib\\s+kel',
+    'ishlab\\s+kel',
+    'yodlab\\s+kel',
+    'topshirib\\s+kel',
+    'daftarga\\s+yech',
+    'uyda\\s+bajar',
+  ]);
+  const HOMEWORK_WEAK = stemRegex(['mashq', 'masala', 'misol', 'topshiriq']);
 
-  const IMPORTANT_REGEX =
-    /\b(muhim|eslab\s+qol|yozib\s+ol|belgilab\s+ol|e['‘’`]?tibor\s+ber|diqqat\s+qil|imtihon|oraliq\s+nazorat|yakuniy\s+nazorat|nazorat\s+ishi|test(?:da|ga)?\s+tush|asosiy\s+qoida|ta['‘’`]?rif|formula|xulosa\s+qilib\s+aytganda|albatta\s+bilish)\b/i;
+  const INDEPENDENT_STRONG = stemRegex([
+    'mustaqil\\s+ish',
+    `mustaqil\\s+ta${APOS}lim`,
+    'mustaqil\\s+ravishda',
+    'referat',
+    'taqdimot',
+    'prezentatsiya',
+    'kurs\\s+ishi',
+    'himoya\\s+qil',
+  ]);
+  const INDEPENDENT_WEAK = stemRegex(['loyiha', 'esse', 'maqola', 'slayd']);
+
+  const IMPORTANT_REGEX = stemRegex([
+    'muhim',
+    'eslab\\s+qol',
+    'yozib\\s+ol',
+    'belgilab\\s+ol',
+    'esda\\s+tut',
+    `e${APOS}tibor\\s+ber`,
+    'diqqat\\s+qil',
+    'diqqat\\s+bilan',
+    'imtihon',
+    'oraliq\\s+nazorat',
+    'yakuniy\\s+nazorat',
+    'nazorat\\s+ish',
+    'test(?:da|ga)?\\s+tush',
+    'savol\\s+tush',
+    'asosiy\\s+qoida',
+    `ta${APOS}rif`,
+    'formula',
+    'xulosa\\s+qilib\\s+aytganda',
+    'albatta\\s+bil',
+  ]);
 
   function detectDeadline(sentence) {
     for (const pattern of DEADLINE_PATTERNS) {
       const match = sentence.match(pattern);
-      if (match) {
-        return match[0].trim();
-      }
+      if (match) return match[0].trim();
     }
     return '';
   }
@@ -44,8 +125,36 @@
   function detectImportantCategory(sentence) {
     const s = sentence.toLowerCase();
     if (/(imtihon|oraliq|yakuniy|nazorat|test)/.test(s)) return 'Imtihon uchun muhim';
-    if (/(ta['‘’`]?rif|formula|qoida)/.test(s)) return "Ta'rif / Qoida";
+    if (/(ta['‘’`ʻʼ]?rif|formula|qoida)/.test(s)) return "Ta'rif / Qoida";
     return 'Muhim eslatma';
+  }
+
+  // ---------------------------------------------------------------
+  // Gaplarga bo'lish. Nutq tanigich ko'pincha tinish belgisiz matn beradi,
+  // shuning uchun uzun matn kalit so'zlar va so'z soni bo'yicha bo'linadi.
+  // ---------------------------------------------------------------
+  const MAX_SENTENCE_CHARS = 260;
+  const BREAK_MARKERS = new RegExp(
+    `\\s+(?=(?:endi\\s|shuningdek|bundan\\s+tashqari|keyingi\\s+mavzu|uyga\\s+vazifa|mustaqil\\s+ish|e${APOS}tibor\\s+ber|diqqat\\s+qil|eslab\\s+qol|yozib\\s+ol|xulosa\\s+qilib))`,
+    'giu'
+  );
+
+  function chunkByWords(text, maxWords = 28) {
+    const words = text.split(/\s+/).filter(Boolean);
+    const out = [];
+    for (let i = 0; i < words.length; i += maxWords) {
+      out.push(words.slice(i, i + maxWords).join(' '));
+    }
+    return out;
+  }
+
+  function splitLongSegment(segment) {
+    if (segment.length <= MAX_SENTENCE_CHARS) return [segment];
+    return segment
+      .split(BREAK_MARKERS)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .flatMap((s) => (s.length > MAX_SENTENCE_CHARS ? chunkByWords(s) : [s]));
   }
 
   function splitSentences(text) {
@@ -55,26 +164,24 @@
     const sentences = [];
     for (const line of lines) {
       const parts = line
-        .split(/(?<=[.!?])\s+(?=[A-ZА-ЯЁЎҚҒҲO‘G‘0-9"«(])/u)
+        .split(/(?<=[.!?…])\s+(?=[\p{Lu}0-9"«(])/u)
         .map((p) => p.trim())
         .filter(Boolean);
-      if (parts.length > 0) {
-        sentences.push(...parts);
-      } else {
-        sentences.push(line);
-      }
+      const source = parts.length > 0 ? parts : [line];
+      for (const part of source) sentences.push(...splitLongSegment(part));
     }
     return sentences;
   }
 
+  // Faqat ro'yxat belgilarini olib tashlaydi ("- ", "• ", "1. ", "2) "); "42-bet" kabi raqamlar saqlanadi
   function normalizeListItem(item) {
-    return item.replace(/^[-•*\d.)\s]+/, '').trim();
+    return item.replace(/^(?:[-•*]+\s*|\d{1,2}[.)]\s+)/, '').trim();
   }
 
   function analyzeLocally(transcriptText) {
     const raw = (transcriptText || '').trim();
     if (!raw) {
-      throw new Error("Tahlil qilish uchun matn yoki audio bo‘lishi kerak.");
+      throw new Error('Tahlil qilish uchun matn yoki audio bo‘lishi kerak.');
     }
 
     const sentences = splitSentences(raw);
@@ -87,8 +194,10 @@
       const clean = normalizeListItem(sentence);
       if (clean.length < 6) continue;
 
-      const isIndep = INDEPENDENT_REGEX.test(clean);
-      const isHw = HOMEWORK_REGEX.test(clean);
+      const hasVerb = TASK_VERB.test(clean);
+      const isIndep = INDEPENDENT_STRONG.test(clean) || (INDEPENDENT_WEAK.test(clean) && hasVerb);
+      const isHw =
+        HOMEWORK_STRONG.test(clean) || (HOMEWORK_WEAK.test(clean) && hasVerb && HW_CONTEXT.test(clean));
       const isImp = IMPORTANT_REGEX.test(clean);
 
       if (isIndep) {
@@ -118,7 +227,8 @@
         }
       }
 
-      if (isImp) {
+      // Vazifa/mustaqil ish sifatida ajratilgan gap "muhim" ro'yxatida takrorlanmaydi
+      if (isImp && !isIndep && !isHw) {
         const key = 'imp:' + clean.toLowerCase();
         if (!seenTexts.has(key)) {
           seenTexts.add(key);
@@ -131,7 +241,6 @@
       }
     }
 
-    // Build concise summary from opening + key sentences
     const summaryCandidates = [];
     if (sentences.length > 0) summaryCandidates.push(sentences[0]);
     if (sentences.length > 2) summaryCandidates.push(sentences[Math.floor(sentences.length / 2)]);
@@ -142,7 +251,6 @@
       summaryCandidates.join(' ') ||
       "Ma'ruza matni muvaffaqiyatli yozib olindi va asosiy vazifalar ajratildi.";
 
-    // Group remaining informational sentences into structured topic blocks
     const topics = [];
     const chunkSize = 4;
     for (let i = 0; i < sentences.length; i += chunkSize) {
@@ -165,6 +273,12 @@
     };
   }
 
+  // ---------------------------------------------------------------
+  // Gemini: tarmoq yordamchilari
+  // ---------------------------------------------------------------
+  const API_BASE = 'https://generativelanguage.googleapis.com';
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
   function blobToBase64(blob) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -178,10 +292,192 @@
     });
   }
 
+  // "audio/webm;codecs=opus" -> "audio/webm"; ba'zi nomlar Gemini tanigan nomga almashtiriladi
+  function normalizeMime(blob) {
+    let type = String((blob && blob.type) || '').split(';')[0].trim().toLowerCase();
+    const aliases = {
+      'audio/x-m4a': 'audio/mp4',
+      'audio/m4a': 'audio/mp4',
+      'audio/mp4a-latm': 'audio/mp4',
+      'audio/mpeg': 'audio/mp3',
+      'audio/x-mpeg-3': 'audio/mp3',
+      'audio/x-wav': 'audio/wav',
+      'audio/wave': 'audio/wav',
+      'audio/vnd.wave': 'audio/wav',
+      'audio/x-aac': 'audio/aac',
+      'audio/x-flac': 'audio/flac',
+      'video/webm': 'audio/webm',
+      'video/mp4': 'audio/mp4',
+    };
+    if (aliases[type]) type = aliases[type];
+    if (!type && blob && blob.name) {
+      const ext = String(blob.name).split('.').pop().toLowerCase();
+      const byExt = {
+        mp3: 'audio/mp3',
+        wav: 'audio/wav',
+        m4a: 'audio/mp4',
+        mp4: 'audio/mp4',
+        aac: 'audio/aac',
+        ogg: 'audio/ogg',
+        oga: 'audio/ogg',
+        opus: 'audio/ogg',
+        flac: 'audio/flac',
+        webm: 'audio/webm',
+      };
+      type = byExt[ext] || '';
+    }
+    return type || 'audio/webm';
+  }
+
+  async function fetchWithRetry(url, options, { timeoutMs = 120000, retries = 2 } = {}) {
+    let lastErr = null;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const res = await fetch(url, { ...options, signal: ctrl.signal });
+        clearTimeout(timer);
+        if ((res.status === 429 || res.status >= 500) && attempt < retries) {
+          await sleep(1500 * 2 ** attempt);
+          continue;
+        }
+        return res;
+      } catch (err) {
+        clearTimeout(timer);
+        lastErr =
+          err && err.name === 'AbortError'
+            ? new Error('So‘rov vaqti tugadi (internet sekin yoki fayl juda katta).')
+            : err;
+        if (attempt >= retries) throw lastErr;
+        await sleep(1500 * 2 ** attempt);
+      }
+    }
+    throw lastErr || new Error('Tarmoq xatosi');
+  }
+
+  async function readApiError(res, prefix) {
+    let msg = `${prefix} (${res.status})`;
+    try {
+      const errJson = await res.json();
+      if (errJson && errJson.error && errJson.error.message) msg = errJson.error.message;
+    } catch {}
+    if (res.status === 429) msg = 'Gemini limiti tugadi (juda ko‘p so‘rov). Bir ozdan keyin urinib ko‘ring.';
+    if (res.status === 400 && /api key/i.test(msg)) msg = 'Gemini API kaliti noto‘g‘ri. Sozlamalarni tekshiring.';
+    if (res.status === 403) msg = `Gemini ruxsat bermadi (403). API kalitini tekshiring. ${msg}`;
+    return msg;
+  }
+
+  // Model yaroqsiz bo'lib qolsa (Google eski modelni o'chirgan bo'lishi mumkin), avtomatik "latest" nomiga o'tadi
+  const FALLBACK_MODEL = 'gemini-flash-latest';
+  const unavailableModels = new Set();
+
+  function isModelUnavailable(status, msg) {
+    return status === 404 || /no longer available|not found|not supported for|deprecated|is not available/i.test(msg);
+  }
+
+  async function generateContent({ apiKey, model, buildBody, timeoutMs, retries, prefix }) {
+    const wanted = model || 'gemini-2.5-flash';
+    const candidates = [];
+    if (!unavailableModels.has(wanted)) candidates.push(wanted);
+    if (!candidates.includes(FALLBACK_MODEL)) candidates.push(FALLBACK_MODEL);
+
+    let lastMsg = '';
+    for (let i = 0; i < candidates.length; i++) {
+      const m = candidates[i];
+      const endpoint = `${API_BASE}/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const res = await fetchWithRetry(
+        endpoint,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(buildBody(m)),
+        },
+        { timeoutMs, retries }
+      );
+      if (res.ok) return res.json();
+      const msg = await readApiError(res, prefix);
+      lastMsg = msg;
+      if (isModelUnavailable(res.status, msg) && i < candidates.length - 1) {
+        unavailableModels.add(m);
+        continue;
+      }
+      throw new Error(msg);
+    }
+    throw new Error(lastMsg || prefix);
+  }
+
+  function buildGenerationConfig(model, { json = false, temperature = 0.2, maxOutput = 65536 } = {}) {
+    const m = String(model || '');
+    const cfg = { temperature };
+    if (json) cfg.responseMimeType = 'application/json';
+    // gemini-2.0 modellarida chiqish limiti 8192
+    cfg.maxOutputTokens = /(^|[^\d])2\.0/.test(m) ? Math.min(maxOutput, 8192) : maxOutput;
+    // 2.5-flash'da "o'ylash" tokenlari chiqish limitini yemasligi uchun o'chiriladi
+    if (/2\.5-flash/.test(m)) cfg.thinkingConfig = { thinkingBudget: 0 };
+    return cfg;
+  }
+
+  function extractText(data) {
+    const cand = data && data.candidates && data.candidates[0];
+    if (!cand) {
+      const reason = data && data.promptFeedback && data.promptFeedback.blockReason;
+      throw new Error(reason ? `Gemini so‘rovni blokladi (${reason}).` : 'Gemini bo‘sh javob qaytardi.');
+    }
+    const parts = (cand.content && cand.content.parts) || [];
+    const text = parts
+      .filter((p) => typeof p.text === 'string' && !p.thought)
+      .map((p) => p.text)
+      .join('')
+      .trim();
+    return { text, finishReason: cand.finishReason || '' };
+  }
+
+  function parseJsonLoose(raw, finishReason) {
+    const s = String(raw || '')
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/```\s*$/i, '')
+      .trim();
+    try {
+      return JSON.parse(s);
+    } catch {}
+    const a = s.indexOf('{');
+    const b = s.lastIndexOf('}');
+    if (a >= 0 && b > a) {
+      try {
+        return JSON.parse(s.slice(a, b + 1));
+      } catch {}
+    }
+    throw new Error(
+      finishReason === 'MAX_TOKENS'
+        ? 'Ma’ruza juda uzun: AI javobi kesilib qoldi. Audioni qismlarga bo‘lib yuklang.'
+        : 'AI javobini o‘qib bo‘lmadi. Qayta urinib ko‘ring.'
+    );
+  }
+
+  async function waitForFileActive(apiKey, file) {
+    if (!file || !file.name) return;
+    let fileState = file.state;
+    const started = Date.now();
+    while (fileState && fileState !== 'ACTIVE') {
+      if (fileState === 'FAILED') throw new Error('Gemini audio faylni qayta ishlay olmadi.');
+      if (Date.now() - started > 180000) throw new Error('Gemini faylni tayyorlashi juda uzoq cho‘zildi.');
+      await sleep(2000);
+      const res = await fetchWithRetry(
+        `${API_BASE}/v1beta/${file.name}?key=${encodeURIComponent(apiKey)}`,
+        { method: 'GET' },
+        { timeoutMs: 30000 }
+      );
+      if (!res.ok) throw new Error(await readApiError(res, 'Fayl holatini olishda xato'));
+      const info = await res.json();
+      fileState = info.state;
+    }
+  }
+
   async function uploadAudioToGeminiFiles(apiKey, audioBlob) {
-    const mimeType = audioBlob.type || 'audio/webm';
-    const startRes = await fetch(
-      `https://generativelanguage.googleapis.com/upload/v1beta/files?key=${encodeURIComponent(apiKey)}`,
+    const mimeType = normalizeMime(audioBlob);
+    const startRes = await fetchWithRetry(
+      `${API_BASE}/upload/v1beta/files?key=${encodeURIComponent(apiKey)}`,
       {
         method: 'POST',
         headers: {
@@ -191,40 +487,42 @@
           'X-Goog-Upload-Header-Content-Type': mimeType,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          file: { display_name: `maruza_${Date.now()}` },
-        }),
-      }
+        body: JSON.stringify({ file: { display_name: `maruza_${Date.now()}` } }),
+      },
+      { timeoutMs: 60000 }
     );
 
-    if (!startRes.ok) {
-      throw new Error(`Gemini fayl yuklash xatosi (${startRes.status})`);
-    }
+    if (!startRes.ok) throw new Error(await readApiError(startRes, 'Gemini fayl yuklash xatosi'));
 
     const uploadUrl = startRes.headers.get('X-Goog-Upload-URL');
-    if (!uploadUrl) {
-      throw new Error('Gemini upload URL olinmadi');
-    }
+    if (!uploadUrl) throw new Error('Gemini upload URL olinmadi');
 
-    const uploadRes = await fetch(uploadUrl, {
-      method: 'POST',
-      headers: {
-        'X-Goog-Upload-Offset': '0',
-        'X-Goog-Upload-Command': 'upload, finalize',
+    const uploadRes = await fetchWithRetry(
+      uploadUrl,
+      {
+        method: 'POST',
+        headers: {
+          'X-Goog-Upload-Offset': '0',
+          'X-Goog-Upload-Command': 'upload, finalize',
+        },
+        body: audioBlob,
       },
-      body: audioBlob,
-    });
+      { timeoutMs: 15 * 60 * 1000, retries: 1 }
+    );
 
-    if (!uploadRes.ok) {
-      throw new Error(`Audio yuklashda xatolik (${uploadRes.status})`);
-    }
+    if (!uploadRes.ok) throw new Error(await readApiError(uploadRes, 'Audio yuklashda xatolik'));
 
     const data = await uploadRes.json();
-    if (!data.file || !data.file.uri) {
-      throw new Error('Yuklangan fayl URI topilmadi');
-    }
+    if (!data.file || !data.file.uri) throw new Error('Yuklangan fayl URI topilmadi');
+    await waitForFileActive(apiKey, data.file);
     return { uri: data.file.uri, mimeType };
   }
+
+  // ---------------------------------------------------------------
+  // Promptlar
+  // ---------------------------------------------------------------
+  const QUIET_AUDIO_NOTE =
+    "Audio past ovozda yoki uzoqdan yozilgan bo'lishi mumkin: past, shivirlab aytilgan yoki uzoqdan eshitiladigan nutqni ham diqqat bilan tinglab, tushungan qismini yozing.";
 
   function buildGeminiPrompt(subject, teacher, lessonType, draftText) {
     return `Siz o'zbek tilidagi universitet va maktab ma'ruzalarini tahlil qiluvchi aqlli talaba yordamchisisiz.
@@ -234,7 +532,7 @@ Dars turi: ${lessonType || "Ma'ruza"}
 ${draftText ? `\nMatn:\n"""${draftText}"""\n` : ''}
 
 Vazifa:
-1. Audio yoki matndagi nutqni imkon qadar to'liq, aniq va ravon O'ZBEK TILIDA (ilmiy atamalarni saqlagan holda) matnga o'giring ("transcript"). Muhim: audioda musiqa, shovqin yoki tushunarsiz pauza bo'lsa, random raqamlar yoki so'zlar to'qib chiqarmang — faqat haqiqiy eshitilgan gaplarni yozing.
+1. Audio yoki matndagi nutqni imkon qadar to'liq, aniq va ravon O'ZBEK TILIDA (ilmiy atamalarni saqlagan holda) matnga o'giring ("transcript"). Muhim: audioda musiqa, shovqin yoki tushunarsiz pauza bo'lsa, random raqamlar yoki so'zlar to'qib chiqarmang — faqat haqiqiy eshitilgan gaplarni yozing. ${QUIET_AUDIO_NOTE}
 2. Ma'ruzaning qisqa va tushunarli xulosasini yozing ("summary", 2-4 gap).
 3. Ustoz aytgan barcha UYGA VAZIFA ("homework") topshiriqlarini ajrating. Har biri uchun vazifa matni ("text"), muddati agar aytilgan bo'lsa ("deadline", bo'lmasa ""), va matndan aynan olingan qisqa iqtibos ("sourceQuote") bering.
 4. Ustoz aytgan barcha MUSTAQIL ISH ("independentWork" — referat, taqdimot, slayd, loyiha, kurs ishi va h.k.) topshiriqlarini ajrating ("text", "type", "deadline", "sourceQuote").
@@ -261,12 +559,13 @@ Faqat quyidagi JSON formatida javob bering (boshqa matn yozmang):
   }
 
   function sanitizeAiResult(parsed, fallbackText) {
+    const src = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
     const safeArr = (v) => (Array.isArray(v) ? v : []);
     return {
       mode: 'gemini',
-      transcript: String(parsed.transcript || fallbackText || '').trim(),
-      summary: String(parsed.summary || '').trim(),
-      homework: safeArr(parsed.homework)
+      transcript: String(src.transcript || fallbackText || '').trim(),
+      summary: String(src.summary || '').trim(),
+      homework: safeArr(src.homework)
         .filter((item) => item && item.text)
         .map((item) => ({
           text: String(item.text).trim(),
@@ -274,7 +573,7 @@ Faqat quyidagi JSON formatida javob bering (boshqa matn yozmang):
           sourceQuote: String(item.sourceQuote || item.text).trim(),
           done: false,
         })),
-      independentWork: safeArr(parsed.independentWork)
+      independentWork: safeArr(src.independentWork)
         .filter((item) => item && item.text)
         .map((item) => ({
           text: String(item.text).trim(),
@@ -283,14 +582,14 @@ Faqat quyidagi JSON formatida javob bering (boshqa matn yozmang):
           sourceQuote: String(item.sourceQuote || item.text).trim(),
           done: false,
         })),
-      importantPoints: safeArr(parsed.importantPoints)
+      importantPoints: safeArr(src.importantPoints)
         .filter((item) => item && item.text)
         .map((item) => ({
           category: String(item.category || 'Muhim eslatma').trim(),
           text: String(item.text).trim(),
           sourceQuote: String(item.sourceQuote || item.text).trim(),
         })),
-      topics: safeArr(parsed.topics)
+      topics: safeArr(src.topics)
         .filter((t) => t && t.title)
         .map((t) => ({
           title: String(t.title).trim(),
@@ -299,123 +598,85 @@ Faqat quyidagi JSON formatida javob bering (boshqa matn yozmang):
     };
   }
 
+  // ---------------------------------------------------------------
+  // Jonli rejim: qisqa audio parchasini yozib olish
+  // ---------------------------------------------------------------
   async function transcribeAudioChunkWithGemini({ apiKey, model, wavBlob, contextTail }) {
     if (!apiKey || !wavBlob) return '';
     const base64 = await blobToBase64(wavBlob);
     const prompt = `Quyidagi qisqa audio parchasida eshitilgan nutqni (asosan o'zbek tilida, kerak bo'lsa rus/ingliz atamalarini saqlab) faqat toza matn sifatida yozib bering.
 Qoidalar:
-- Faqat aniq eshitilgan so'zlarni yozing, izoh yoki sarlavha qo'shmang.
-- Agar audioda faqat sukunat, shovqin yoki so'zsiz musiqa bo'lsa, faqat bo'sh javob qaytaring (hech qanday raqam yoki so'z to'qib yozmang).
+- Faqat eshitilgan so'zlarni yozing, izoh yoki sarlavha qo'shmang.
+- ${QUIET_AUDIO_NOTE}
+- Agar audioda faqat sukunat, shovqin yoki so'zsiz musiqa bo'lsa, faqat bo'sh javob qaytaring (hech qanday raqam, so'z yoki qavs ichida izoh to'qib yozmang).
 ${contextTail ? `Oldingi gapning oxiri (davomiylik uchun kontekst): "${contextTail}"` : ''}`;
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      model || 'gemini-2.5-flash'
-    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    const data = await generateContent({
+      apiKey,
+      model,
+      prefix: 'Gemini chunk xatosi',
+      timeoutMs: 60000,
+      retries: 1,
+      buildBody: (m) => ({
         contents: [
           {
             role: 'user',
-            parts: [
-              { text: prompt },
-              {
-                inline_data: {
-                  mime_type: wavBlob.type || 'audio/wav',
-                  data: base64,
-                },
-              },
-            ],
+            parts: [{ text: prompt }, { inline_data: { mime_type: 'audio/wav', data: base64 } }],
           },
         ],
-        generationConfig: {
-          temperature: 0.1,
-        },
+        generationConfig: buildGenerationConfig(m, { temperature: 0.1, maxOutput: 4096 }),
       }),
     });
 
-    if (!res.ok) {
-      let msg = `Gemini chunk xatosi (${res.status})`;
-      try {
-        const errJson = await res.json();
-        if (errJson?.error?.message) msg = errJson.error.message;
-      } catch {}
-      throw new Error(msg);
+    let out = '';
+    try {
+      out = extractText(data).text;
+    } catch {
+      return '';
     }
-
-    const data = await res.json();
-    const out = (data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
-    return out;
+    // "(sukunat)", "[musiqa]" kabi izohlarni tashlab yuboramiz
+    if (/^[\[(].*[\])]$/s.test(out.trim())) return '';
+    return out.trim();
   }
 
+  // ---------------------------------------------------------------
+  // To'liq tahlil
+  // ---------------------------------------------------------------
   async function analyzeWithGemini({ apiKey, model, audioBlob, text, subject, teacher, lessonType }) {
-    if (!apiKey) {
-      throw new Error('Gemini API kaliti kiritilmagan.');
-    }
+    if (!apiKey) throw new Error('Gemini API kaliti kiritilmagan.');
 
     const parts = [{ text: buildGeminiPrompt(subject, teacher, lessonType, audioBlob ? '' : text) }];
 
     if (audioBlob) {
-      const mimeType = audioBlob.type || 'audio/webm';
       const INLINE_LIMIT_BYTES = 14 * 1024 * 1024;
       if (audioBlob.size <= INLINE_LIMIT_BYTES) {
         const base64 = await blobToBase64(audioBlob);
-        parts.push({
-          inline_data: {
-            mime_type: mimeType,
-            data: base64,
-          },
-        });
+        parts.push({ inline_data: { mime_type: normalizeMime(audioBlob), data: base64 } });
       } else {
         const uploaded = await uploadAudioToGeminiFiles(apiKey, audioBlob);
-        parts.push({
-          file_data: {
-            mime_type: uploaded.mimeType,
-            file_uri: uploaded.uri,
-          },
-        });
+        parts.push({ file_data: { mime_type: uploaded.mimeType, file_uri: uploaded.uri } });
       }
     } else if (text && text.trim()) {
       parts.push({ text: `\nMa'ruza matni:\n"""${text.trim()}"""` });
     } else {
-      throw new Error("Tahlil uchun audio yoki matn mavjud emas.");
+      throw new Error('Tahlil uchun audio yoki matn mavjud emas.');
     }
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      model || 'gemini-2.5-flash'
-    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    const data = await generateContent({
+      apiKey,
+      model,
+      prefix: 'Gemini API xatosi',
+      timeoutMs: 10 * 60 * 1000,
+      retries: 1,
+      buildBody: (m) => ({
         contents: [{ role: 'user', parts }],
-        generationConfig: {
-          temperature: 0.2,
-          responseMimeType: 'application/json',
-        },
+        generationConfig: buildGenerationConfig(m, { json: true, temperature: 0.2 }),
       }),
     });
+    const { text: rawText, finishReason } = extractText(data);
+    if (!rawText) throw new Error('Gemini bo‘sh javob qaytardi.');
 
-    if (!res.ok) {
-      let msg = `Gemini API xatosi (${res.status})`;
-      try {
-        const errJson = await res.json();
-        if (errJson?.error?.message) msg = errJson.error.message;
-      } catch {}
-      throw new Error(msg);
-    }
-
-    const data = await res.json();
-    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    if (!rawText) {
-      throw new Error("Gemini bo‘sh javob qaytardi.");
-    }
-
-    const jsonText = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-    const parsed = JSON.parse(jsonText);
+    const parsed = parseJsonLoose(rawText, finishReason);
     return sanitizeAiResult(parsed, text);
   }
 

@@ -1,14 +1,14 @@
 (function () {
   'use strict';
 
-  const Storage = window.MaruzaStorage;
+  const Store = window.MaruzaStorage;
   const Analyzer = window.MaruzaAnalyzer;
 
   const $ = (id) => document.getElementById(id);
 
   const state = {
-    settings: Storage.loadSettings(),
-    lectures: Storage.loadLectures(),
+    settings: Store.loadSettings(),
+    lectures: Store.loadLectures(),
     activeLectureId: null,
     activeAudioUrl: null,
     uploadedAudioFile: null,
@@ -22,12 +22,17 @@
     recordedBlob: null,
     timerInterval: null,
     elapsedSeconds: 0,
+    recStartTs: 0,
+    pausedTotalMs: 0,
+    pauseStartTs: 0,
 
     // Audio visualizer & sensitivity boost
     audioCtx: null,
     analyser: null,
     gainNode: null,
     processedNode: null,
+    destNode: null,
+    wakeLock: null,
     rafId: null,
 
     // Web Speech API
@@ -44,6 +49,8 @@
     pcmSilentGain: null,
     pcmChunks: [],
     pcmSampleCount: 0,
+    pcmRmsSum: 0,
+    pcmBlocks: 0,
     liveAiQueue: Promise.resolve(),
     liveAiRunId: 0,
   };
@@ -56,24 +63,46 @@
     syncMicGainUi();
     renderHistory();
     bindEvents();
+    bindExtraEvents();
+    if (Store.requestPersistence) Store.requestPersistence();
     checkSpeechSupport();
     updateWordCount();
     drawIdleWaveform();
   }
 
+  const MIC_GAIN_MIN = 1;
+  const MIC_GAIN_MAX = 8;
+  const MIC_GAIN_DEFAULT = 3.5;
+
+  function getMicGain() {
+    const num = Number(state.settings.micGain);
+    if (!Number.isFinite(num) || num <= 0) return MIC_GAIN_DEFAULT;
+    return Math.min(MIC_GAIN_MAX, Math.max(MIC_GAIN_MIN, num));
+  }
+
   function formatGainLabel(val) {
-    const num = Number(val) || 2.2;
-    if (num <= 1.3) return `${num.toFixed(1)}x • Yaqin`;
-    if (num >= 3.2) return `${num.toFixed(1)}x • Uzoq masofa`;
+    const num = Number(val) || MIC_GAIN_DEFAULT;
+    if (num <= 1.5) return `${num.toFixed(1)}x • Yaqin`;
+    if (num >= 5) return `${num.toFixed(1)}x • Juda past ovoz`;
     return `${num.toFixed(1)}x • Auditoriya`;
   }
 
   function syncMicGainUi() {
-    const val = Number(state.settings.micGain) || 2.2;
+    const val = getMicGain();
     const slider = $('micGainSlider');
     const label = $('micGainValue');
     if (slider) slider.value = String(val);
     if (label) label.textContent = formatGainLabel(val);
+  }
+
+  // Yozuv davomida slayder surilsa, kuchaytirish darhol o'zgaradi
+  function applyMicGainLive(val) {
+    if (!state.gainNode || !state.audioCtx) return;
+    try {
+      state.gainNode.gain.setTargetAtTime(val, state.audioCtx.currentTime, 0.05);
+    } catch {
+      state.gainNode.gain.value = val;
+    }
   }
 
   // --- Theme & Mode ---
@@ -101,7 +130,7 @@
 
   function syncSettingsForm() {
     $('geminiKeyInput').value = state.settings.geminiApiKey || '';
-    $('geminiModelSelect').value = state.settings.geminiModel || 'gemini-2.5-flash';
+    $('geminiModelSelect').value = state.settings.geminiModel || 'gemini-flash-latest';
     $('speechLangSelect').value = state.settings.speechLang || 'uz-UZ';
   }
 
@@ -150,7 +179,7 @@
 
     if (hasGeminiKey()) {
       note.textContent =
-        "✨ Gemini AI jonli rejimi faol: nutq har 10 soniyada AI orqali toza yoziladi va dars tugagach to‘liq audio qayta tahlil qilinadi.";
+        "✨ Gemini AI jonli rejimi faol: nutq jimlik oraliqlarida (har ~8–14 soniyada) AI orqali toza yoziladi va dars tugagach to‘liq audio qayta tahlil qilinadi.";
       note.classList.remove('hidden');
       return;
     }
@@ -161,7 +190,7 @@
       note.classList.remove('hidden');
     } else {
       note.textContent =
-        "ℹ️ Lokal rejim (kalitsiz): Brauzerning o‘rnatilgan nutq tanigichi faqat toza nutq uchun ishlaydi — musiqa yoki shovqinda xato so‘z/raqamlar chiqishi mumkin. Eng aniq natija uchun ⚙ Sozlamalarda Gemini API kalitini kiriting.";
+        "ℹ️ Lokal rejim (kalitsiz): Brauzerning o‘rnatilgan nutq tanigichi faqat toza nutq uchun ishlaydi — musiqa yoki shovqinda xato so‘z/raqamlar chiqishi mumkin. Past ovozli nutq uchun sezgirlik slayderi faqat audio yozuvga ta’sir qiladi (brauzer tanigichini kuchaytirib bo‘lmaydi), shuning uchun eng aniq natija uchun ⚙ Sozlamalarda Gemini API kalitini kiriting.";
       note.classList.remove('hidden');
     }
   }
@@ -173,7 +202,7 @@
     text = text.replace(/([a-zA-Zа-яА-ЯёЁўқғҳЎҚҒҲ‘’'])(\d{4,})/g, '$1 $2');
     text = text.replace(/(\d{4,})([a-zA-Zа-яА-ЯёЁўқғҳЎҚҒҲ‘’'])/g, '$1 $2');
     // Remove 6+ digit acoustic hallucination blocks emitted by browser Web Speech on music/noise
-    text = text.replace(/\b\d{6,}\b/g, ' ');
+    text = text.replace(/\b\d{10,}\b/g, ' ');
     return text.replace(/\s{2,}/g, ' ').trim();
   }
 
@@ -253,7 +282,7 @@
         const alt = res[0];
         if (!alt || !alt.transcript) continue;
         // Skip only extremely low-confidence noise guesses so distant quiet words still come through
-        if (typeof alt.confidence === 'number' && alt.confidence > 0 && alt.confidence < 0.15) {
+        if (typeof alt.confidence === 'number' && alt.confidence > 0 && alt.confidence < 0.05) {
           continue;
         }
         const text = cleanSpeechText(alt.transcript);
@@ -363,19 +392,25 @@
   }
 
   // --- Gemini Live PCM -> WAV Chunk Transcriber ---
+  // 16 kHz gacha o'tkazish: har bir chiqish namunasi kirish oynasining o'rtachasi (aliasing kamayadi).
+  // Har doim NUSXA qaytaradi (brauzer kirish buferini qayta ishlatadi).
   function downsampleTo16k(float32Array, inputSampleRate) {
-    if (inputSampleRate === 16000) return float32Array;
+    if (inputSampleRate === 16000) return float32Array.slice();
     const ratio = inputSampleRate / 16000;
     const newLength = Math.floor(float32Array.length / ratio);
     const result = new Float32Array(newLength);
     for (let i = 0; i < newLength; i++) {
-      result[i] = float32Array[Math.floor(i * ratio)];
+      const from = Math.floor(i * ratio);
+      const to = Math.min(float32Array.length, Math.max(from + 1, Math.floor((i + 1) * ratio)));
+      let sum = 0;
+      for (let j = from; j < to; j++) sum += float32Array[j];
+      result[i] = sum / (to - from);
     }
     return result;
   }
 
   function encodeWav16k(chunks, totalSamples) {
-    // Smart speech peak normalization so faint distant speech stays clear
+    // Past ovozli nutq tiniq eshitilishi uchun cho'qqi bo'yicha normalizatsiya
     let peak = 0;
     for (const chunk of chunks) {
       for (let i = 0; i < chunk.length; i++) {
@@ -383,7 +418,7 @@
         if (a > peak) peak = a;
       }
     }
-    const normScale = peak > 0.012 && peak < 0.72 ? Math.min(3.8, 0.78 / peak) : 1;
+    const normScale = peak > 0.004 && peak < 0.72 ? Math.min(6, 0.78 / peak) : 1;
 
     const buffer = new ArrayBuffer(44 + totalSamples * 2);
     const view = new DataView(buffer);
@@ -428,14 +463,23 @@
     return count ? Math.sqrt(sumSq / count) : 0;
   }
 
+  function resetPcmBuffer() {
+    state.pcmChunks = [];
+    state.pcmSampleCount = 0;
+    state.pcmRmsSum = 0;
+    state.pcmBlocks = 0;
+  }
+
+  // Parcha so'z o'rtasida kesilmasligi uchun: kamida 7 soniya yig'ilgach jimlikda,
+  // eng ko'pi bilan 14 soniyada kesiladi.
   function startLiveAiChunker() {
     if (!state.audioCtx || !state.mediaStream || !hasGeminiKey()) return;
 
-    state.pcmChunks = [];
-    state.pcmSampleCount = 0;
+    resetPcmBuffer();
     state.liveAiRunId += 1;
     const runId = state.liveAiRunId;
-    const TARGET_SAMPLES = 16000 * 10; // 10 seconds at 16kHz
+    const MIN_SAMPLES = 16000 * 7;
+    const MAX_SAMPLES = 16000 * 14;
 
     const inputNode = state.processedNode || state.audioCtx.createMediaStreamSource(state.mediaStream);
     const processor = state.audioCtx.createScriptProcessor(4096, 1, 1);
@@ -449,11 +493,16 @@
       state.pcmChunks.push(down);
       state.pcmSampleCount += down.length;
 
-      if (state.pcmSampleCount >= TARGET_SAMPLES) {
+      const blockRms = computeRms([down]);
+      state.pcmRmsSum += blockRms;
+      state.pcmBlocks += 1;
+      const avgRms = state.pcmRmsSum / state.pcmBlocks;
+      const atGap = blockRms < Math.max(0.002, avgRms * 0.35);
+
+      if (state.pcmSampleCount >= MAX_SAMPLES || (state.pcmSampleCount >= MIN_SAMPLES && atGap)) {
         const drainedChunks = state.pcmChunks;
         const drainedSamples = state.pcmSampleCount;
-        state.pcmChunks = [];
-        state.pcmSampleCount = 0;
+        resetPcmBuffer();
         enqueueLiveAiChunk(drainedChunks, drainedSamples, runId);
       }
     };
@@ -466,8 +515,18 @@
     setSpeechStatusBadge('✨ Gemini AI jonli yozmoqda', true);
   }
 
+  // Yig'ilgan qoldiqni (pauza yoki yozuv tugashida) yuboradi
+  function flushLiveChunk(minSamples = 16000 * 1.2) {
+    if (!hasGeminiKey() || state.pcmSampleCount < minSamples) return;
+    const chunks = state.pcmChunks;
+    const samples = state.pcmSampleCount;
+    resetPcmBuffer();
+    enqueueLiveAiChunk(chunks, samples, state.liveAiRunId);
+  }
+
   function enqueueLiveAiChunk(chunks, sampleCount, runId) {
-    if (computeRms(chunks) < 0.0022) return;
+    // Boshqa tomondan kuchaytirilgan signal uchun juda past chegara: past ovozli nutq tashlab yuborilmaydi
+    if (computeRms(chunks) < 0.0012) return;
     const wavBlob = encodeWav16k(chunks, sampleCount);
 
     state.liveAiQueue = state.liveAiQueue.then(async () => {
@@ -490,18 +549,25 @@
         updateWordCount();
       } catch (err) {
         if (runId === state.liveAiRunId) {
-          setSpeechStatusBadge(`⚠️ AI xatosi: ${err.message.slice(0, 32)}`, true);
+          console.error('Gemini chunk xatosi:', err);
+          setSpeechStatusBadge(`⚠️ AI xatosi: ${String(err.message || err).slice(0, 70)}`, true);
         }
       }
     });
   }
 
-  function stopLiveAiChunker() {
-    state.liveAiRunId += 1;
-    state.pcmChunks = [];
-    state.pcmSampleCount = 0;
+  // flush=true: qoldiq yuboriladi va navbatdagi parchalar bekor qilinmaydi (dars tugashi)
+  // flush=false: hammasi bekor qilinadi (yozuv tashlab yuborilganda)
+  function stopLiveAiChunker({ flush = false } = {}) {
+    if (flush) {
+      flushLiveChunk();
+    } else {
+      state.liveAiRunId += 1;
+    }
+    resetPcmBuffer();
     if (state.pcmProcessor) {
       try {
+        state.pcmProcessor.onaudioprocess = null;
         state.pcmProcessor.disconnect();
       } catch {}
       state.pcmProcessor = null;
@@ -535,31 +601,88 @@
     ctx.stroke();
   }
 
-  function startWaveform(stream) {
+  // Mikrofon zanjiri:
+  //   mikrofon -> yuqori chastota filtri (shovqin/dukillashni kesadi)
+  //            -> kuchaytirgich (slayder) -> kompressor (baland ovoz buzilmasligi uchun)
+  //            -> [analizator | yozuv oqimi | AI uchun PCM]
+  // Yozuv ham kuchaytirilgan oqimdan olinadi, shuning uchun past ovoz audio faylga ham baland yoziladi.
+  function buildAudioGraph(stream) {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
+    if (!AudioCtx) return null;
+    try {
+      const ctx = new AudioCtx();
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
 
-    state.audioCtx = new AudioCtx();
-    const source = state.audioCtx.createMediaStreamSource(stream);
-    state.analyser = state.audioCtx.createAnalyser();
-    state.analyser.fftSize = 128;
-    source.connect(state.analyser);
+      const source = ctx.createMediaStreamSource(stream);
+
+      const highpass = ctx.createBiquadFilter();
+      highpass.type = 'highpass';
+      highpass.frequency.value = 70;
+      highpass.Q.value = 0.7;
+
+      const gain = ctx.createGain();
+      gain.gain.value = getMicGain();
+
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -34;
+      compressor.knee.value = 24;
+      compressor.ratio.value = 8;
+      compressor.attack.value = 0.004;
+      compressor.release.value = 0.2;
+
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 128;
+
+      const dest = ctx.createMediaStreamDestination();
+
+      source.connect(highpass);
+      highpass.connect(gain);
+      gain.connect(compressor);
+      compressor.connect(analyser);
+      compressor.connect(dest);
+
+      state.audioCtx = ctx;
+      state.analyser = analyser;
+      state.gainNode = gain;
+      state.processedNode = compressor;
+      state.destNode = dest;
+      return dest.stream;
+    } catch {
+      teardownAudioGraph();
+      return null;
+    }
+  }
+
+  function teardownAudioGraph() {
+    if (state.audioCtx) {
+      state.audioCtx.close().catch(() => {});
+    }
+    state.audioCtx = null;
+    state.analyser = null;
+    state.gainNode = null;
+    state.processedNode = null;
+    state.destNode = null;
+  }
+
+  function startWaveformLoop() {
+    const analyser = state.analyser;
+    if (!analyser) return;
 
     const canvas = $('waveformCanvas');
     const ctx = canvas.getContext('2d');
-    const bufferLength = state.analyser.frequencyBinCount;
+    const bufferLength = analyser.frequencyBinCount;
     const dataArray = new Uint8Array(bufferLength);
 
     $('waveformPlaceholder').classList.add('hidden');
 
     const render = () => {
       state.rafId = requestAnimationFrame(render);
-      state.analyser.getByteFrequencyData(dataArray);
+      analyser.getByteFrequencyData(dataArray);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
       let sum = 0;
       for (let i = 0; i < bufferLength; i++) sum += dataArray[i];
-      const avgLevel = state.isPaused ? 0 : Math.min(1, sum / (bufferLength * 140));
+      const avgLevel = state.isPaused ? 0 : Math.min(1, sum / (bufferLength * 110));
       const halo = $('micHalo');
       if (halo) halo.style.setProperty('--mic-level', avgLevel.toFixed(3));
 
@@ -576,7 +699,11 @@
         const y = (canvas.height - barHeight) / 2;
         ctx.fillStyle = state.isPaused ? '#f59e0b' : grad;
         ctx.beginPath();
-        ctx.roundRect(x, y, Math.max(3, barWidth - 3), barHeight, 3);
+        if (typeof ctx.roundRect === 'function') {
+          ctx.roundRect(x, y, Math.max(3, barWidth - 3), barHeight, 3);
+        } else {
+          ctx.rect(x, y, Math.max(3, barWidth - 3), barHeight);
+        }
         ctx.fill();
         x += barWidth + 2;
         if (x > canvas.width) break;
@@ -590,10 +717,7 @@
       cancelAnimationFrame(state.rafId);
       state.rafId = null;
     }
-    if (state.audioCtx) {
-      state.audioCtx.close().catch(() => {});
-      state.audioCtx = null;
-    }
+    teardownAudioGraph();
     const halo = $('micHalo');
     if (halo) halo.style.setProperty('--mic-level', '0');
     $('waveformPlaceholder').classList.remove('hidden');
@@ -601,7 +725,7 @@
   }
 
   function pickSupportedMimeType() {
-    const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+    const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/ogg'];
     for (const type of candidates) {
       if (window.MediaRecorder && MediaRecorder.isTypeSupported(type)) {
         return type;
@@ -610,26 +734,127 @@
     return '';
   }
 
+  function audioExtFromMime(mime, name) {
+    const t = String(mime || '').toLowerCase();
+    if (t.includes('mp4') || t.includes('m4a') || t.includes('aac')) return 'm4a';
+    if (t.includes('mpeg') || t.includes('mp3')) return 'mp3';
+    if (t.includes('wav') || t.includes('wave')) return 'wav';
+    if (t.includes('ogg') || t.includes('opus')) return 'ogg';
+    if (t.includes('flac')) return 'flac';
+    if (t.includes('webm')) return 'webm';
+    const m = String(name || '').match(/\.([a-z0-9]{2,5})$/i);
+    return m ? m[1].toLowerCase() : 'webm';
+  }
+
+  // --- Taymer (Date.now asosida: fon rejimida ham aniq) ---
+  function currentElapsedSeconds() {
+    if (!state.recStartTs) return state.elapsedSeconds;
+    const now = Date.now();
+    const pausedNow = state.isPaused && state.pauseStartTs ? now - state.pauseStartTs : 0;
+    return Math.max(0, Math.floor((now - state.recStartTs - state.pausedTotalMs - pausedNow) / 1000));
+  }
+
+  // --- Ekran o'chib qolmasligi uchun ---
+  async function requestWakeLock() {
+    try {
+      if ('wakeLock' in navigator && !state.wakeLock) {
+        state.wakeLock = await navigator.wakeLock.request('screen');
+        state.wakeLock.addEventListener('release', () => {
+          state.wakeLock = null;
+        });
+      }
+    } catch {
+      state.wakeLock = null;
+    }
+  }
+
+  function releaseWakeLock() {
+    try {
+      if (state.wakeLock) state.wakeLock.release();
+    } catch {}
+    state.wakeLock = null;
+  }
+
+  function cleanupRecordingResources() {
+    clearInterval(state.timerInterval);
+    state.timerInterval = null;
+    stopLiveAiChunker();
+    stopSpeechRecognition();
+    releaseWakeLock();
+    if (state.mediaStream) {
+      state.mediaStream.getTracks().forEach((t) => t.stop());
+    }
+    state.mediaStream = null;
+    state.mediaRecorder = null;
+    state.isRecording = false;
+    state.isPaused = false;
+    state.recStartTs = 0;
+    state.pausedTotalMs = 0;
+    state.pauseStartTs = 0;
+    stopWaveform();
+    updateRecorderUi();
+  }
+
   async function startRecording() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      showToast("Bu brauzerda mikrofon yozish qo‘llab-quvvatlanmaydi.");
+      showToast('Bu brauzerda mikrofon yozish qo‘llab-quvvatlanmaydi.');
       return;
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // Avtomatik kuchaytirish (AGC) yoqilgan, shovqin pasaytirgich o'chirilgan:
+      // u past va uzoqdan kelgan nutqni "shovqin" deb kesib tashlashi mumkin.
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1,
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: true,
+          },
+        });
+      } catch (constraintErr) {
+        if (constraintErr && (constraintErr.name === 'NotAllowedError' || constraintErr.name === 'NotFoundError')) {
+          throw constraintErr;
+        }
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
 
       state.mediaStream = stream;
       state.audioChunks = [];
       state.recordedBlob = null;
       state.elapsedSeconds = 0;
-      state.isRecording = true;
       state.isPaused = false;
 
+      // Kuchaytirilgan oqimdan yozamiz; zanjir yaratilmasa, oddiy oqimdan
+      let processedStream = buildAudioGraph(stream);
+      if (state.audioCtx) {
+        // Brauzer audio kontekstini to'xtatib qo'ygan bo'lsa, yozuv jim chiqmasligi uchun oddiy oqimga qaytamiz
+        try {
+          await Promise.race([state.audioCtx.resume(), new Promise((r) => setTimeout(r, 1000))]);
+        } catch {}
+        if (!state.audioCtx || state.audioCtx.state !== 'running') {
+          teardownAudioGraph();
+          processedStream = null;
+        }
+      }
       const mimeType = pickSupportedMimeType();
-      const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
+      const makeRecorder = (src) => {
+        const opts = mimeType ? { mimeType, audioBitsPerSecond: 64000 } : { audioBitsPerSecond: 64000 };
+        try {
+          return new MediaRecorder(src, opts);
+        } catch {
+          return mimeType ? new MediaRecorder(src, { mimeType }) : new MediaRecorder(src);
+        }
+      };
+
+      let recorder;
+      try {
+        recorder = makeRecorder(processedStream || stream);
+      } catch {
+        recorder = makeRecorder(stream);
+      }
 
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
@@ -639,26 +864,39 @@
 
       recorder.start(1000);
       state.mediaRecorder = recorder;
+      state.isRecording = true;
 
-      startWaveform(stream);
+      startWaveformLoop();
       if (hasGeminiKey()) {
         startLiveAiChunker();
       } else {
         startSpeechRecognition();
       }
 
+      state.recStartTs = Date.now();
+      state.pausedTotalMs = 0;
+      state.pauseStartTs = 0;
       $('recTimer').textContent = '00:00:00';
       state.timerInterval = setInterval(() => {
-        if (!state.isPaused) {
-          state.elapsedSeconds += 1;
-          $('recTimer').textContent = formatTime(state.elapsedSeconds);
-        }
-      }, 1000);
+        state.elapsedSeconds = currentElapsedSeconds();
+        $('recTimer').textContent = formatTime(state.elapsedSeconds);
+      }, 500);
 
+      requestWakeLock();
       updateRecorderUi();
       showToast("Ma'ruza tinglanmoqda...");
     } catch (err) {
-      showToast(`Mikrofonga ruxsat berilmadi: ${err.message}`);
+      cleanupRecordingResources();
+      const name = err && err.name;
+      if (name === 'NotAllowedError' || name === 'SecurityError') {
+        showToast('Mikrofonga ruxsat berilmadi. Brauzer sozlamalaridan ruxsat bering.');
+      } else if (name === 'NotFoundError') {
+        showToast('Mikrofon topilmadi. Qurilmani ulang va qayta urinib ko‘ring.');
+      } else if (name === 'NotReadableError') {
+        showToast('Mikrofon boshqa dastur tomonidan band.');
+      } else {
+        showToast(`Yozishni boshlab bo‘lmadi: ${(err && err.message) || name || 'noma’lum xato'}`);
+      }
     }
   }
 
@@ -667,15 +905,21 @@
 
     if (!state.isPaused) {
       state.isPaused = true;
+      state.pauseStartTs = Date.now();
       if (state.mediaRecorder.state === 'recording') {
         state.mediaRecorder.pause();
       }
       if (hasGeminiKey()) {
+        flushLiveChunk();
         setSpeechStatusBadge('⏸ Pauzada', true);
       } else {
         stopSpeechRecognition();
       }
     } else {
+      if (state.pauseStartTs) {
+        state.pausedTotalMs += Date.now() - state.pauseStartTs;
+        state.pauseStartTs = 0;
+      }
       state.isPaused = false;
       if (state.mediaRecorder.state === 'paused') {
         state.mediaRecorder.resume();
@@ -689,13 +933,18 @@
     updateRecorderUi();
   }
 
-  function stopRecordingAndGetBlob() {
+  function stopRecordingAndGetBlob({ flushLive = false } = {}) {
     return new Promise((resolve) => {
       clearInterval(state.timerInterval);
       state.timerInterval = null;
-      stopLiveAiChunker();
+      state.elapsedSeconds = currentElapsedSeconds();
+      state.recStartTs = 0;
+      state.pausedTotalMs = 0;
+      state.pauseStartTs = 0;
+
+      stopLiveAiChunker({ flush: flushLive });
       stopSpeechRecognition();
-      stopWaveform();
+      releaseWakeLock();
 
       const recorder = state.mediaRecorder;
       const stream = state.mediaStream;
@@ -705,25 +954,33 @@
       state.mediaStream = null;
       updateRecorderUi();
 
-      if (!recorder || recorder.state === 'inactive') {
+      // Audio zanjiri yozuv to'liq to'xtagandan KEYIN yopiladi (oxirgi bo'lak yo'qolmasligi uchun)
+      const finish = (blob) => {
+        stopWaveform();
         if (stream) stream.getTracks().forEach((t) => t.stop());
-        resolve(null);
+        resolve(blob);
+      };
+
+      if (!recorder || recorder.state === 'inactive') {
+        const blob = state.audioChunks.length
+          ? new Blob(state.audioChunks, { type: (recorder && recorder.mimeType) || 'audio/webm' })
+          : null;
+        state.recordedBlob = blob;
+        finish(blob);
         return;
       }
 
       recorder.onstop = () => {
         const mimeType = recorder.mimeType || 'audio/webm';
-        const blob = new Blob(state.audioChunks, { type: mimeType });
+        const blob = state.audioChunks.length ? new Blob(state.audioChunks, { type: mimeType }) : null;
         state.recordedBlob = blob;
-        if (stream) stream.getTracks().forEach((t) => t.stop());
-        resolve(blob);
+        finish(blob);
       };
 
       try {
         recorder.stop();
       } catch {
-        if (stream) stream.getTracks().forEach((t) => t.stop());
-        resolve(null);
+        finish(null);
       }
     });
   }
@@ -750,13 +1007,82 @@
   }
 
   // --- Analysis Pipeline ---
+  const DEMO_LECTURE_ID = 'lec_demo';
+
+  function mergeDoneFlags(newItems, oldItems) {
+    const norm = (x) => String((x && x.text) || '').trim().toLowerCase();
+    const doneTexts = new Set((oldItems || []).filter((x) => x && x.done).map(norm));
+    return (newItems || []).map((x) => ({ ...x, done: Boolean(x.done) || doneTexts.has(norm(x)) }));
+  }
+
+  function persistLecture(lecture) {
+    const result = Store.upsertLecture(lecture);
+    if (!result.ok) {
+      showToast('⚠️ Brauzer xotirasi to‘lgan, o‘zgarish saqlanmadi. Eski darslarni o‘chiring yoki .md yuklab oling.');
+    }
+    return result;
+  }
+
+  // Muvaffaqiyatli tahlildan keyin studiya maydonlarini tozalaydi (eski audio yangi matnga yopishib qolmasligi uchun)
+  function resetStudioInputs() {
+    state.recordedBlob = null;
+    state.audioChunks = [];
+    state.elapsedSeconds = 0;
+    state.uploadedAudioFile = null;
+    state.committedTranscript = '';
+    state.sessionFinalTranscript = '';
+    state.interimTranscript = '';
+    const box = $('liveTranscriptInput');
+    if (box) box.value = '';
+    const fileInput = $('audioFileInput');
+    if (fileInput) fileInput.value = '';
+    const info = $('uploadedFileInfo');
+    if (info) info.classList.add('hidden');
+    const timer = $('recTimer');
+    if (timer) timer.textContent = '00:00:00';
+    updateWordCount();
+  }
+
+  function getAudioDuration(file) {
+    return new Promise((resolve) => {
+      try {
+        const url = URL.createObjectURL(file);
+        const audio = new Audio();
+        let settled = false;
+        const done = (val) => {
+          if (settled) return;
+          settled = true;
+          URL.revokeObjectURL(url);
+          resolve(val);
+        };
+        audio.preload = 'metadata';
+        audio.onloadedmetadata = () => done(Number.isFinite(audio.duration) ? Math.round(audio.duration) : 0);
+        audio.onerror = () => done(0);
+        setTimeout(() => done(0), 5000);
+        audio.src = url;
+      } catch {
+        resolve(0);
+      }
+    });
+  }
+
   async function finishLessonAndAnalyze() {
+    const geminiLive = hasGeminiKey();
+    const audioBlob = await stopRecordingAndGetBlob({ flushLive: true });
     const durationSeconds = state.elapsedSeconds;
-    const audioBlob = await stopRecordingAndGetBlob();
+
+    if (geminiLive) {
+      // Oxirgi ovoz parchasi ham matnga aylanishini kutamiz (eng ko'pi bilan 20 soniya)
+      showView('processing');
+      $('processingTitle').textContent = 'Oxirgi ovoz parchalari yozilmoqda...';
+      await Promise.race([state.liveAiQueue, new Promise((r) => setTimeout(r, 20000))]);
+    }
+
     const draftText = $('liveTranscriptInput').value.trim();
 
     if (!audioBlob && !draftText) {
-      showToast("Hech qanday audio yoki matn yozilmadi.");
+      showView('studio');
+      showToast('Hech qanday audio yoki matn yozilmadi.');
       return;
     }
 
@@ -770,9 +1096,20 @@
     });
   }
 
-  async function runAnalysisPipeline({ audioBlob, text, durationSeconds, subject, teacher, lessonType }) {
+  async function runAnalysisPipeline({
+    audioBlob,
+    text,
+    durationSeconds,
+    subject,
+    teacher,
+    lessonType,
+    existingId = null,
+    fixedId = null,
+    forceLocal = false,
+  }) {
+    const existing = existingId ? state.lectures.find((l) => l.id === existingId) : null;
     const finalSubject = subject || `Ma'ruza (${new Date().toLocaleDateString('uz-UZ')})`;
-    const apiKey = (state.settings.geminiApiKey || '').trim();
+    const apiKey = forceLocal ? '' : (state.settings.geminiApiKey || '').trim();
 
     showView('processing');
     $('processingTitle').textContent = apiKey
@@ -804,38 +1141,66 @@
       } else {
         if (!text || !text.trim()) {
           throw new Error(
-            "Audio yuklandi, lekin Gemini API kaliti kiritilmagan va jonli matn bo‘sh. Sozlamalarda Gemini API kalitini kiriting yoki matn yozing."
+            'Audio yuklandi, lekin Gemini API kaliti kiritilmagan va jonli matn bo‘sh. Sozlamalarda Gemini API kalitini kiriting yoki matn yozing.'
           );
         }
         analysis = Analyzer.analyzeLocally(text);
       }
 
+      const id = existing ? existing.id : fixedId || `lec_${Date.now()}`;
+
+      let hasAudio = existing ? Boolean(existing.hasAudio) : false;
+      if (audioBlob && !existing) {
+        try {
+          await Store.saveAudioBlob(id, audioBlob);
+          hasAudio = true;
+        } catch {
+          hasAudio = false;
+          showToast('⚠️ Audio faylni saqlab bo‘lmadi (xotira yetmadi). Matn saqlanadi.');
+        }
+      }
+
       const lecture = {
-        id: `lec_${Date.now()}`,
-        createdAt: new Date().toISOString(),
+        ...(existing || {}),
+        id,
+        createdAt: existing ? existing.createdAt : new Date().toISOString(),
         subject: finalSubject,
         teacher: teacher || '',
         lessonType: lessonType || "Ma'ruza",
-        durationSeconds: durationSeconds || 0,
-        hasAudio: Boolean(audioBlob),
-        personalNotes: '',
+        durationSeconds: durationSeconds || (existing ? existing.durationSeconds : 0) || 0,
+        hasAudio,
+        personalNotes: existing ? existing.personalNotes || '' : '',
         ...analysis,
       };
 
-      if (audioBlob) {
-        try {
-          await Storage.saveAudioBlob(lecture.id, audioBlob);
-        } catch {}
+      if (existing) {
+        // Qayta tahlilda bajarilgan vazifa belgilari saqlanib qoladi
+        lecture.homework = mergeDoneFlags(analysis.homework, existing.homework);
+        lecture.independentWork = mergeDoneFlags(analysis.independentWork, existing.independentWork);
       }
 
-      state.lectures = Storage.upsertLecture(lecture);
+      const saved = Store.upsertLecture(lecture);
+      state.lectures = saved.ok
+        ? saved.lectures
+        : [lecture, ...state.lectures.filter((l) => l.id !== lecture.id)];
       state.activeLectureId = lecture.id;
+
+      if (!existing && !fixedId) resetStudioInputs();
+
       renderHistory();
       await openLecture(lecture.id);
-      showToast("Ma'ruza muvaffaqiyatli tahlil qilindi!");
+      showToast(
+        saved.ok
+          ? "Ma'ruza muvaffaqiyatli tahlil qilindi!"
+          : '⚠️ Tahlil tayyor, lekin brauzer xotirasi to‘lgani uchun saqlanmadi. .md yuklab oling yoki eski darslarni o‘chiring.'
+      );
     } catch (err) {
-      showView('studio');
-      showToast(err.message || 'Tahlil qilishda xatolik yuz berdi');
+      if (existing) {
+        await openLecture(existing.id);
+      } else {
+        showView('studio');
+      }
+      showToast((err && err.message) || 'Tahlil qilishda xatolik yuz berdi');
     }
   }
 
@@ -917,12 +1282,23 @@
         closeMobileSidebar();
       });
 
+      item.tabIndex = 0;
+      item.setAttribute('role', 'button');
+      item.addEventListener('keydown', (e) => {
+        if (e.target !== item) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openLecture(lec.id);
+          closeMobileSidebar();
+        }
+      });
       list.appendChild(item);
     }
   }
 
   function deleteLectureById(id) {
-    state.lectures = Storage.deleteLecture(id);
+    if (!window.confirm('Bu darsni o‘chirasizmi? Audio va matn butunlay o‘chadi.')) return;
+    state.lectures = Store.deleteLecture(id);
     if (state.activeLectureId === id) {
       state.activeLectureId = null;
       showView('studio');
@@ -962,13 +1338,13 @@
     $('audioPlayerBar').classList.add('hidden');
     if (lecture.hasAudio) {
       try {
-        const blob = await Storage.getAudioBlob(lecture.id);
+        const blob = await Store.getAudioBlob(lecture.id);
         if (blob) {
           const url = URL.createObjectURL(blob);
           state.activeAudioUrl = url;
           $('resultAudioPlayer').src = url;
           $('downloadAudioLink').href = url;
-          const ext = (blob.type || '').includes('mp4') ? 'm4a' : 'webm';
+          const ext = audioExtFromMime(blob.type, blob.name);
           $('downloadAudioLink').download = `${slugify(lecture.subject)}.${ext}`;
           $('audioPlayerBar').classList.remove('hidden');
         }
@@ -1026,7 +1402,7 @@
         row.querySelector('input').addEventListener('change', (e) => {
           lecture.homework[idx].done = e.target.checked;
           row.classList.toggle('done', e.target.checked);
-          Storage.upsertLecture(lecture);
+          persistLecture(lecture);
           updateTaskProgress(lecture.homework, 'homeworkProgressFill');
           updateStudioStats();
         });
@@ -1056,7 +1432,7 @@
         row.querySelector('input').addEventListener('change', (e) => {
           lecture.independentWork[idx].done = e.target.checked;
           row.classList.toggle('done', e.target.checked);
-          Storage.upsertLecture(lecture);
+          persistLecture(lecture);
           updateTaskProgress(lecture.independentWork, 'independentProgressFill');
           updateStudioStats();
         });
@@ -1105,68 +1481,86 @@
     });
   }
 
-  function renderHighlightedTranscript(lecture) {
-    const raw = lecture.transcript || '';
-    const search = $('transcriptSearchInput').value.trim();
+  function escapeRegExp(str) {
+    return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
 
-    if (!raw) {
-      $('highlightedTranscript').textContent = "Matn mavjud emas.";
+  // Iqtibosni matndan topadi (bo'shliqlar farqiga va katta/kichik harfga chidamli); band joylarni o'tkazib yuboradi
+  function findQuoteRange(raw, quote, taken) {
+    const q = String(quote || '').trim();
+    if (q.length < 6) return null;
+    const tryFind = (needle) => {
+      const re = new RegExp(escapeRegExp(needle).replace(/\s+/g, '\\s+'), 'gi');
+      let m;
+      while ((m = re.exec(raw))) {
+        if (!m[0].length) {
+          re.lastIndex += 1;
+          continue;
+        }
+        if (!taken[m.index]) return { start: m.index, end: m.index + m[0].length };
+      }
+      return null;
+    };
+    return tryFind(q) || (q.length > 40 ? tryFind(q.slice(0, 40)) : null);
+  }
+
+  function renderHighlightedTranscript(lecture) {
+    const container = $('highlightedTranscript');
+    const raw = lecture.transcript || '';
+    const n = raw.length;
+    if (!n) {
+      container.innerHTML = '<span class="muted">Matn mavjud emas.</span>';
       return;
     }
 
-    // Collect highlight ranges
-    const markers = [];
-    const addQuotes = (arr, cls) => {
-      (arr || []).forEach((item) => {
-        const q = (item.sourceQuote || item.text || '').trim();
-        if (q.length < 6) return;
-        const idx = raw.toLowerCase().indexOf(q.toLowerCase());
-        if (idx >= 0) {
-          markers.push({ start: idx, end: idx + q.length, cls });
+    // Har bir belgi uchun: semantik rang (1=vazifa, 2=mustaqil ish, 3=muhim) va qidiruv belgisi
+    const sem = new Uint8Array(n);
+    const srch = new Uint8Array(n);
+
+    const paint = (items, code) => {
+      for (const item of items || []) {
+        const range = findQuoteRange(raw, item.sourceQuote || item.text, sem);
+        if (!range) continue;
+        for (let i = range.start; i < range.end; i++) {
+          if (!sem[i]) sem[i] = code;
         }
-      });
+      }
     };
+    paint(lecture.homework, 1);
+    paint(lecture.independentWork, 2);
+    paint(lecture.importantPoints, 3);
 
-    addQuotes(lecture.homework, 'hl-homework');
-    addQuotes(lecture.independentWork, 'hl-independent');
-    addQuotes(lecture.importantPoints, 'hl-important');
-
-    if (search.length >= 2) {
-      const lower = raw.toLowerCase();
-      const sLower = search.toLowerCase();
-      let pos = 0;
-      while (true) {
-        const found = lower.indexOf(sLower, pos);
-        if (found < 0) break;
-        markers.push({ start: found, end: found + search.length, cls: 'hl-search' });
-        pos = found + search.length;
+    const query = ($('transcriptSearchInput').value || '').trim();
+    if (query.length >= 2) {
+      const re = new RegExp(escapeRegExp(query), 'gi');
+      let m;
+      while ((m = re.exec(raw))) {
+        if (!m[0].length) {
+          re.lastIndex += 1;
+          continue;
+        }
+        for (let i = m.index; i < m.index + m[0].length; i++) srch[i] = 1;
       }
     }
 
-    // Sort & merge non-overlapping ranges (prioritize search over semantic highlights)
-    markers.sort((a, b) => a.start - b.start || (a.cls === 'hl-search' ? -1 : 1));
-    const clean = [];
-    let cursor = 0;
-    for (const m of markers) {
-      if (m.start < cursor) continue;
-      clean.push(m);
-      cursor = m.end;
-    }
-
+    const classes = ['', 'hl-homework', 'hl-independent', 'hl-important'];
     let html = '';
-    let idx = 0;
-    for (const m of clean) {
-      if (m.start > idx) {
-        html += escapeHtml(raw.slice(idx, m.start));
+    let i = 0;
+    while (i < n) {
+      const s = sem[i];
+      const q = srch[i];
+      let j = i + 1;
+      while (j < n && sem[j] === s && srch[j] === q) j++;
+      const chunk = escapeHtml(raw.slice(i, j));
+      if (!s && !q) {
+        html += chunk;
+      } else {
+        const cls = [classes[s], q ? 'hl-search' : ''].filter(Boolean).join(' ');
+        html += `<mark class="${cls}">${chunk}</mark>`;
       }
-      html += `<mark class="${m.cls}">${escapeHtml(raw.slice(m.start, m.end))}</mark>`;
-      idx = m.end;
+      i = j;
     }
-    if (idx < raw.length) {
-      html += escapeHtml(raw.slice(idx));
-    }
-
-    $('highlightedTranscript').innerHTML = html;
+    container.innerHTML = html;
   }
 
   // --- Export Helpers ---
@@ -1235,7 +1629,7 @@
     // Theme toggle
     $('themeToggleBtn').addEventListener('click', () => {
       const next = state.settings.theme === 'dark' ? 'light' : 'dark';
-      state.settings = Storage.saveSettings({ ...state.settings, theme: next });
+      state.settings = Store.saveSettings({ ...state.settings, theme: next });
       applyTheme(next);
     });
 
@@ -1252,10 +1646,10 @@
     });
 
     $('saveSettingsBtn').addEventListener('click', () => {
-      state.settings = Storage.saveSettings({
+      state.settings = Store.saveSettings({
         ...state.settings,
         geminiApiKey: $('geminiKeyInput').value.trim(),
-        geminiModel: $('geminiModelSelect').value,
+        geminiModel: $('geminiModelSelect').value.trim() || 'gemini-flash-latest',
         speechLang: $('speechLangSelect').value,
       });
       updateModeBadge();
@@ -1266,7 +1660,7 @@
 
     $('clearApiKeyBtn').addEventListener('click', () => {
       $('geminiKeyInput').value = '';
-      state.settings = Storage.saveSettings({ ...state.settings, geminiApiKey: '' });
+      state.settings = Store.saveSettings({ ...state.settings, geminiApiKey: '' });
       updateModeBadge();
       checkSpeechSupport();
       showToast("API kaliti o‘chirildi");
@@ -1275,7 +1669,12 @@
     // New lecture
     $('newLectureBtn').addEventListener('click', async () => {
       if (state.isRecording) {
+        const ok = window.confirm(
+          'Hozir yozuv davom etmoqda. Yangi darsni boshlasangiz, joriy yozuv va matn o‘chib ketadi. Davom etasizmi?'
+        );
+        if (!ok) return;
         await stopRecordingAndGetBlob();
+        resetStudioInputs();
       }
       state.activeLectureId = null;
       renderHistory();
@@ -1283,15 +1682,15 @@
       closeMobileSidebar();
     });
 
-    // Demo buttons
+    // Demo buttons (har doim lokal tahlil; takror bosilsa mavjud demo ochiladi)
     const loadDemo = async () => {
-      const demo = Analyzer.getDemoLectureInput();
-      $('subjectInput').value = demo.subject;
-      $('teacherInput').value = demo.teacher;
-      $('lessonTypeSelect').value = demo.lessonType;
-      $('liveTranscriptInput').value = demo.text;
-      updateWordCount();
       closeMobileSidebar();
+      const existingDemo = state.lectures.find((l) => l.id === DEMO_LECTURE_ID);
+      if (existingDemo) {
+        await openLecture(existingDemo.id);
+        return;
+      }
+      const demo = Analyzer.getDemoLectureInput();
       await runAnalysisPipeline({
         audioBlob: null,
         text: demo.text,
@@ -1299,6 +1698,8 @@
         subject: demo.subject,
         teacher: demo.teacher,
         lessonType: demo.lessonType,
+        fixedId: DEMO_LECTURE_ID,
+        forceLocal: true,
       });
     };
     $('demoQuickBtn').addEventListener('click', loadDemo);
@@ -1313,6 +1714,11 @@
     $('audioFileInput').addEventListener('change', (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
+      if (file.type && !/^(audio|video)\//.test(file.type)) {
+        showToast('Faqat audio fayl yuklang (mp3, wav, m4a, ogg, webm ...).');
+        e.target.value = '';
+        return;
+      }
       state.uploadedAudioFile = file;
       $('uploadedFileName').textContent = file.name;
       $('uploadedFileSize').textContent = `(${(file.size / (1024 * 1024)).toFixed(2)} MB)`;
@@ -1328,10 +1734,11 @@
     $('analyzeUploadedBtn').addEventListener('click', async () => {
       if (!state.uploadedAudioFile) return;
       const file = state.uploadedAudioFile;
+      const duration = await getAudioDuration(file);
       await runAnalysisPipeline({
         audioBlob: file,
         text: $('liveTranscriptInput').value.trim(),
-        durationSeconds: 0,
+        durationSeconds: duration,
         subject: $('subjectInput').value.trim() || file.name.replace(/\.[^.]+$/, ''),
         teacher: $('teacherInput').value.trim(),
         lessonType: $('lessonTypeSelect').value,
@@ -1378,9 +1785,13 @@
     // Tabs
     document.querySelectorAll('.tab-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
-        document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+        document.querySelectorAll('.tab-btn').forEach((b) => {
+          b.classList.remove('active');
+          b.setAttribute('aria-selected', 'false');
+        });
         document.querySelectorAll('.tab-panel').forEach((p) => p.classList.add('hidden'));
         btn.classList.add('active');
+        btn.setAttribute('aria-selected', 'true');
         $(btn.dataset.tab).classList.remove('hidden');
       });
     });
@@ -1396,7 +1807,7 @@
       const lec = state.lectures.find((l) => l.id === state.activeLectureId);
       if (!lec) return;
       lec.personalNotes = $('personalNotesInput').value;
-      Storage.upsertLecture(lec);
+      persistLecture(lec);
     });
 
     // Export actions
@@ -1433,10 +1844,11 @@
       let audioBlob = null;
       if (lec.hasAudio) {
         try {
-          audioBlob = await Storage.getAudioBlob(lec.id);
+          audioBlob = await Store.getAudioBlob(lec.id);
         } catch {}
       }
       await runAnalysisPipeline({
+        existingId: lec.id,
         audioBlob,
         text: lec.transcript,
         durationSeconds: lec.durationSeconds,
@@ -1444,6 +1856,45 @@
         teacher: lec.teacher,
         lessonType: lec.lessonType,
       });
+    });
+  }
+
+  function bindExtraEvents() {
+    // Mikrofon sezgirligi slayderi (yozuv paytida ham darhol ishlaydi)
+    const slider = $('micGainSlider');
+    if (slider) {
+      slider.addEventListener('input', (e) => {
+        const val = Math.min(MIC_GAIN_MAX, Math.max(MIC_GAIN_MIN, Number(e.target.value) || MIC_GAIN_DEFAULT));
+        state.settings.micGain = val;
+        $('micGainValue').textContent = formatGainLabel(val);
+        applyMicGainLive(val);
+      });
+      slider.addEventListener('change', () => {
+        state.settings = Store.saveSettings({ ...state.settings, micGain: getMicGain() });
+      });
+    }
+
+    // Esc bilan sozlamalar oynasini yopish
+    document.addEventListener('keydown', (e) => {
+      const modal = $('settingsModal');
+      if (e.key === 'Escape' && modal && !modal.classList.contains('hidden')) {
+        modal.classList.add('hidden');
+      }
+    });
+
+    // Yozuv paytida sahifani tasodifan yopishdan himoya
+    window.addEventListener('beforeunload', (e) => {
+      if (state.isRecording) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    });
+
+    // Sahifa qaytib ko'ringanda ekranni uyg'oq ushlab turishni tiklash
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && state.isRecording && !state.isPaused) {
+        requestWakeLock();
+      }
     });
   }
 
