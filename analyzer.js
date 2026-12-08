@@ -375,12 +375,31 @@
     return status === 404 || /no longer available|not found|not supported for|deprecated|is not available/i.test(msg);
   }
 
+  let preferredFallback = null; // avtomatik topilgan ishlaydigan model
+
+  // Mavjud modellar ichidan eng mosini (yangi, "lite" va maxsus bo'lmagan Flash) tanlaydi
+  function pickBestModel(models) {
+    const list = Array.isArray(models) ? models : [];
+    return (
+      list.find((m) => m === 'gemini-flash-latest') ||
+      list
+        .filter((m) => /flash/i.test(m) && !/(lite|image|tts|live|exp|thinking|embedding|preview)/i.test(m))
+        .sort()
+        .reverse()[0] ||
+      list[0] ||
+      ''
+    );
+  }
+
   async function generateContent({ apiKey, model, buildBody, timeoutMs, retries, prefix }) {
     const wanted = model || 'gemini-2.5-flash';
     const candidates = [];
     if (!unavailableModels.has(wanted)) candidates.push(wanted);
-    if (!candidates.includes(FALLBACK_MODEL)) candidates.push(FALLBACK_MODEL);
+    if (preferredFallback && !candidates.includes(preferredFallback)) candidates.push(preferredFallback);
+    if (!candidates.includes(FALLBACK_MODEL) && !unavailableModels.has(FALLBACK_MODEL)) candidates.push(FALLBACK_MODEL);
+    if (!candidates.length) candidates.push(FALLBACK_MODEL);
 
+    let discoveryTried = false;
     let lastMsg = '';
     for (let i = 0; i < candidates.length; i++) {
       const m = candidates[i];
@@ -394,12 +413,23 @@
         },
         { timeoutMs, retries }
       );
-      if (res.ok) return res.json();
+      if (res.ok) {
+        if (m !== wanted) preferredFallback = m;
+        return res.json();
+      }
       const msg = await readApiError(res, prefix);
       lastMsg = msg;
-      if (isModelUnavailable(res.status, msg) && i < candidates.length - 1) {
+      if (isModelUnavailable(res.status, msg)) {
         unavailableModels.add(m);
-        continue;
+        // Oxirgi nomzod ham o'tmasa, Google'dan haqiqiy modellar ro'yxatini olib, eng mosini sinaymiz
+        if (i === candidates.length - 1 && !discoveryTried) {
+          discoveryTried = true;
+          try {
+            const found = pickBestModel((await listModels(apiKey)).filter((x) => !unavailableModels.has(x)));
+            if (found) candidates.push(found);
+          } catch {}
+        }
+        if (i < candidates.length - 1) continue;
       }
       throw new Error(msg);
     }
@@ -642,42 +672,149 @@ ${contextTail ? `Oldingi gapning oxiri (davomiylik uchun kontekst): "${contextTa
   // ---------------------------------------------------------------
   // To'liq tahlil
   // ---------------------------------------------------------------
+  async function buildAudioPart(apiKey, blob) {
+    const INLINE_LIMIT_BYTES = 14 * 1024 * 1024;
+    if (blob.size <= INLINE_LIMIT_BYTES) {
+      const base64 = await blobToBase64(blob);
+      return { inline_data: { mime_type: normalizeMime(blob), data: base64 } };
+    }
+    const uploaded = await uploadAudioToGeminiFiles(apiKey, blob);
+    return { file_data: { mime_type: uploaded.mimeType, file_uri: uploaded.uri } };
+  }
+
+  function looksLikeAudioFormatError(msg) {
+    return /(mime|format|unsupported|not supported|invalid argument|decode|process the (audio|file)|audio)/i.test(
+      String(msg || '')
+    );
+  }
+
+  // Gemini audio formatini rad etsa: audioni 16 kHz mono WAV'ga o'tkazadi (past ovoz ham kuchaytiriladi)
+  async function convertAudioToWav(blob) {
+    const AudioCtx = global.AudioContext || global.webkitAudioContext;
+    if (!AudioCtx) throw new Error('Brauzer audioni o‘zgartira olmaydi. Faylni .mp3 yoki .wav qilib yuklang.');
+    if (blob.size > 25 * 1024 * 1024) {
+      throw new Error('Audio juda katta, uni avtomatik o‘zgartirib bo‘lmadi. Faylni .mp3 yoki .wav qilib yuklang.');
+    }
+    const ctx = new AudioCtx();
+    try {
+      const decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
+      const channels = decoded.numberOfChannels;
+      const length = decoded.length;
+      const mono = new Float32Array(length);
+      for (let c = 0; c < channels; c++) {
+        const data = decoded.getChannelData(c);
+        for (let i = 0; i < length; i++) mono[i] += data[i] / channels;
+      }
+      const ratio = decoded.sampleRate / 16000;
+      const outLength = Math.max(1, Math.floor(length / ratio));
+      const pcm = new Float32Array(outLength);
+      let peak = 0;
+      for (let i = 0; i < outLength; i++) {
+        const from = Math.floor(i * ratio);
+        const to = Math.min(length, Math.max(from + 1, Math.floor((i + 1) * ratio)));
+        let sum = 0;
+        for (let j = from; j < to; j++) sum += mono[j];
+        pcm[i] = sum / (to - from);
+        const abs = Math.abs(pcm[i]);
+        if (abs > peak) peak = abs;
+      }
+      const gain = peak > 0.004 && peak < 0.8 ? Math.min(8, 0.85 / peak) : 1;
+
+      const buffer = new ArrayBuffer(44 + outLength * 2);
+      const view = new DataView(buffer);
+      const writeStr = (offset, str) => {
+        for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+      };
+      writeStr(0, 'RIFF');
+      view.setUint32(4, 36 + outLength * 2, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, 16000, true);
+      view.setUint32(28, 32000, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, 'data');
+      view.setUint32(40, outLength * 2, true);
+      let offset = 44;
+      for (let i = 0; i < outLength; i++) {
+        const v = Math.max(-1, Math.min(1, pcm[i] * gain));
+        view.setInt16(offset, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+        offset += 2;
+      }
+      return new Blob([buffer], { type: 'audio/wav' });
+    } finally {
+      try {
+        ctx.close();
+      } catch {}
+    }
+  }
+
   async function analyzeWithGemini({ apiKey, model, audioBlob, text, subject, teacher, lessonType }) {
     if (!apiKey) throw new Error('Gemini API kaliti kiritilmagan.');
 
     const parts = [{ text: buildGeminiPrompt(subject, teacher, lessonType, audioBlob ? '' : text) }];
 
     if (audioBlob) {
-      const INLINE_LIMIT_BYTES = 14 * 1024 * 1024;
-      if (audioBlob.size <= INLINE_LIMIT_BYTES) {
-        const base64 = await blobToBase64(audioBlob);
-        parts.push({ inline_data: { mime_type: normalizeMime(audioBlob), data: base64 } });
-      } else {
-        const uploaded = await uploadAudioToGeminiFiles(apiKey, audioBlob);
-        parts.push({ file_data: { mime_type: uploaded.mimeType, file_uri: uploaded.uri } });
-      }
+      parts.push(await buildAudioPart(apiKey, audioBlob));
     } else if (text && text.trim()) {
       parts.push({ text: `\nMa'ruza matni:\n"""${text.trim()}"""` });
     } else {
       throw new Error('Tahlil uchun audio yoki matn mavjud emas.');
     }
 
-    const data = await generateContent({
-      apiKey,
-      model,
-      prefix: 'Gemini API xatosi',
-      timeoutMs: 10 * 60 * 1000,
-      retries: 1,
-      buildBody: (m) => ({
-        contents: [{ role: 'user', parts }],
-        generationConfig: buildGenerationConfig(m, { json: true, temperature: 0.2 }),
-      }),
-    });
+    const request = () =>
+      generateContent({
+        apiKey,
+        model,
+        prefix: 'Gemini API xatosi',
+        timeoutMs: 10 * 60 * 1000,
+        retries: 1,
+        buildBody: (m) => ({
+          contents: [{ role: 'user', parts }],
+          generationConfig: buildGenerationConfig(m, { json: true, temperature: 0.2 }),
+        }),
+      });
+
+    let data;
+    try {
+      data = await request();
+    } catch (err) {
+      const canRetryAsWav =
+        audioBlob && normalizeMime(audioBlob) !== 'audio/wav' && looksLikeAudioFormatError(err && err.message);
+      if (!canRetryAsWav) throw err;
+      let wav;
+      try {
+        wav = await convertAudioToWav(audioBlob);
+      } catch (convErr) {
+        throw new Error(`${err.message} (${convErr.message})`);
+      }
+      parts[1] = await buildAudioPart(apiKey, wav);
+      data = await request();
+    }
     const { text: rawText, finishReason } = extractText(data);
     if (!rawText) throw new Error('Gemini bo‘sh javob qaytardi.');
 
     const parsed = parseJsonLoose(rawText, finishReason);
     return sanitizeAiResult(parsed, text);
+  }
+
+  // Kalit to'g'riligini tekshiradi va hozir mavjud modellarni qaytaradi
+  async function listModels(apiKey) {
+    if (!apiKey) throw new Error('Avval API kalitini kiriting.');
+    const res = await fetchWithRetry(
+      `${API_BASE}/v1beta/models?pageSize=200&key=${encodeURIComponent(apiKey)}`,
+      { method: 'GET' },
+      { timeoutMs: 20000, retries: 1 }
+    );
+    if (!res.ok) throw new Error(await readApiError(res, 'Kalitni tekshirib bo‘lmadi'));
+    const data = await res.json();
+    return (data.models || [])
+      .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
+      .map((m) => String(m.name || '').replace(/^models\//, ''))
+      .filter((name) => /^gemini/i.test(name));
   }
 
   function getDemoLectureInput() {
@@ -704,6 +841,8 @@ ${contextTail ? `Oldingi gapning oxiri (davomiylik uchun kontekst): "${contextTa
     analyzeLocally,
     analyzeWithGemini,
     transcribeAudioChunkWithGemini,
+    listModels,
+    pickBestModel,
     getDemoLectureInput,
   };
 })(window);

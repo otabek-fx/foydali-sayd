@@ -33,6 +33,12 @@
     processedNode: null,
     destNode: null,
     wakeLock: null,
+    lastAiError: '',
+    liveMode: 'speech',
+    recSessionId: null,
+    recChunkIdx: 0,
+    recoveredSessionId: null,
+    recoveredFile: null,
     rafId: null,
 
     // Web Speech API
@@ -65,6 +71,7 @@
     bindEvents();
     bindExtraEvents();
     if (Store.requestPersistence) Store.requestPersistence();
+    checkRecoverableRecording();
     checkSpeechSupport();
     updateWordCount();
     drawIdleWaveform();
@@ -128,7 +135,25 @@
     $('speechLangBadge').textContent = langMap[state.settings.speechLang] || state.settings.speechLang;
   }
 
+  // Kalitga tasodifan qo'shilgan bo'shliq, qo'shtirnoq yoki "key=" ni olib tashlaydi
+  function cleanApiKey(raw) {
+    return String(raw || '')
+      .trim()
+      .replace(/^key\s*=\s*/i, '')
+      .replace(/^["'`“”‘’\s]+|["'`“”‘’\s]+$/g, '')
+      .replace(/\s+/g, '');
+  }
+
   function syncSettingsForm() {
+    const originNote = $('keyOriginNote');
+    if (originNote) {
+      originNote.textContent = `Kalit faqat shu manzil uchun saqlanadi: ${location.origin}. Ilovani boshqa manzil (port) orqali ochsangiz, kalitni qayta kiritish kerak.`;
+    }
+    const testResult = $('keyTestResult');
+    if (testResult) testResult.textContent = '';
+    const autoBox = $('autoSaveFileCheckbox');
+    if (autoBox) autoBox.checked = state.settings.autoSaveFile !== false;
+    refreshSaveFolderUi();
     $('geminiKeyInput').value = state.settings.geminiApiKey || '';
     $('geminiModelSelect').value = state.settings.geminiModel || 'gemini-flash-latest';
     $('speechLangSelect').value = state.settings.speechLang || 'uz-UZ';
@@ -139,9 +164,10 @@
     toast.textContent = message;
     toast.classList.remove('hidden');
     clearTimeout(showToast._timer);
+    const duration = Math.min(12000, Math.max(3200, String(message).length * 70));
     showToast._timer = setTimeout(() => {
       toast.classList.add('hidden');
-    }, 3200);
+    }, duration);
   }
 
   // --- View Switching ---
@@ -201,8 +227,14 @@
     // Separate letters and glued long numbers (e.g. "dan30224030224" -> "dan 30224030224")
     text = text.replace(/([a-zA-Zа-яА-ЯёЁўқғҳЎҚҒҲ‘’'])(\d{4,})/g, '$1 $2');
     text = text.replace(/(\d{4,})([a-zA-Zа-яА-ЯёЁўқғҳЎҚҒҲ‘’'])/g, '$1 $2');
-    // Remove 6+ digit acoustic hallucination blocks emitted by browser Web Speech on music/noise
-    text = text.replace(/\b\d{10,}\b/g, ' ');
+    // Brauzer nutq tanigichi shovqin/jimlikda "30224030 224 030224 030" kabi raqam yig'indisini to'qib chiqaradi.
+    // 1) bitta juda uzun raqam; 2) faqat raqamlardan iborat so'zlar qatori (kamida bittasi 6+ xonali yoki jami 10+ xona)
+    text = text.replace(/\b\d{8,}\b/g, ' ');
+    text = text.replace(/(?<!\S)\d+(?:\s+\d+)+(?!\S)/g, (run) => {
+      const tokens = run.trim().split(/\s+/);
+      const totalDigits = tokens.join('').length;
+      return tokens.some((t) => t.length >= 6) || totalDigits >= 10 ? ' ' : run;
+    });
     return text.replace(/\s{2,}/g, ' ').trim();
   }
 
@@ -517,7 +549,7 @@
 
   // Yig'ilgan qoldiqni (pauza yoki yozuv tugashida) yuboradi
   function flushLiveChunk(minSamples = 16000 * 1.2) {
-    if (!hasGeminiKey() || state.pcmSampleCount < minSamples) return;
+    if (state.liveMode !== 'gemini' || state.pcmSampleCount < minSamples) return;
     const chunks = state.pcmChunks;
     const samples = state.pcmSampleCount;
     resetPcmBuffer();
@@ -550,6 +582,11 @@
       } catch (err) {
         if (runId === state.liveAiRunId) {
           console.error('Gemini chunk xatosi:', err);
+          const fullMsg = String((err && err.message) || err);
+          if (state.lastAiError !== fullMsg) {
+            state.lastAiError = fullMsg;
+            showToast(`Gemini xatosi: ${fullMsg}`);
+          }
           setSpeechStatusBadge(`⚠️ AI xatosi: ${String(err.message || err).slice(0, 70)}`, true);
         }
       }
@@ -739,9 +776,9 @@
     if (t.includes('mp4') || t.includes('m4a') || t.includes('aac')) return 'm4a';
     if (t.includes('mpeg') || t.includes('mp3')) return 'mp3';
     if (t.includes('wav') || t.includes('wave')) return 'wav';
+    if (t.includes('webm')) return 'webm';
     if (t.includes('ogg') || t.includes('opus')) return 'ogg';
     if (t.includes('flac')) return 'flac';
-    if (t.includes('webm')) return 'webm';
     const m = String(name || '').match(/\.([a-z0-9]{2,5})$/i);
     return m ? m[1].toLowerCase() : 'webm';
   }
@@ -795,6 +832,36 @@
     updateRecorderUi();
   }
 
+  // Yozuv boshlanganda kalit va modelni tekshiradi:
+  //  - model nomi eskirgan bo'lsa, mavjud modellardan eng mosini o'zi tanlaydi;
+  //  - kalit yaroqsiz bo'lsa, matn yo'qolib qolmasligi uchun brauzer nutq tanigichiga o'tadi.
+  async function preflightGemini() {
+    const key = (state.settings.geminiApiKey || '').trim();
+    if (!key) return;
+    const session = state.recSessionId;
+    try {
+      const models = await Analyzer.listModels(key);
+      if (!models.length) return;
+      const current = (state.settings.geminiModel || '').trim();
+      if (!models.includes(current)) {
+        const best = Analyzer.pickBestModel(models);
+        if (best && best !== current) {
+          state.settings = Store.saveSettings({ ...state.settings, geminiModel: best });
+          showToast(`Model avtomatik almashtirildi: ${best}`);
+        }
+      }
+    } catch (err) {
+      const msg = String((err && err.message) || '');
+      const authProblem = /kaliti noto|ruxsat bermadi|\(403\)|api key/i.test(msg);
+      if (authProblem && state.isRecording && state.recSessionId === session) {
+        state.liveMode = 'speech';
+        stopLiveAiChunker();
+        if (!state.isPaused) startSpeechRecognition();
+        showToast(`Gemini kaliti ishlamadi: ${msg} Brauzer nutq tanigichiga o‘tildi.`);
+      }
+    }
+  }
+
   async function startRecording() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       showToast('Bu brauzerda mikrofon yozish qo‘llab-quvvatlanmaydi.');
@@ -824,6 +891,7 @@
       state.mediaStream = stream;
       state.audioChunks = [];
       state.recordedBlob = null;
+      state.lastAiError = '';
       state.elapsedSeconds = 0;
       state.isPaused = false;
 
@@ -856,9 +924,21 @@
         recorder = makeRecorder(stream);
       }
 
+      // Har bir bo'lak IndexedDB'ga ham yoziladi: brauzer qulasa ham yozuv tiklanadi
+      const recSession = `rec_${Date.now()}`;
+      state.recSessionId = recSession;
+      state.recChunkIdx = 0;
+      Store.startRecSession(recSession, {
+        mime: recorder.mimeType || mimeType || 'audio/webm',
+        subject: $('subjectInput').value.trim(),
+        teacher: $('teacherInput').value.trim(),
+        lessonType: $('lessonTypeSelect').value,
+      }).catch(() => {});
+
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
           state.audioChunks.push(ev.data);
+          Store.saveRecChunk(recSession, state.recChunkIdx++, ev.data).catch(() => {});
         }
       };
 
@@ -867,8 +947,11 @@
       state.isRecording = true;
 
       startWaveformLoop();
-      if (hasGeminiKey()) {
+      // Gemini jonli rejimi uchun audio zanjiri kerak; bo'lmasa brauzer nutq tanigichi ishlatiladi
+      state.liveMode = hasGeminiKey() && state.audioCtx ? 'gemini' : 'speech';
+      if (state.liveMode === 'gemini') {
         startLiveAiChunker();
+        preflightGemini();
       } else {
         startSpeechRecognition();
       }
@@ -909,7 +992,7 @@
       if (state.mediaRecorder.state === 'recording') {
         state.mediaRecorder.pause();
       }
-      if (hasGeminiKey()) {
+      if (state.liveMode === 'gemini') {
         flushLiveChunk();
         setSpeechStatusBadge('⏸ Pauzada', true);
       } else {
@@ -924,7 +1007,7 @@
       if (state.mediaRecorder.state === 'paused') {
         state.mediaRecorder.resume();
       }
-      if (hasGeminiKey()) {
+      if (state.liveMode === 'gemini') {
         setSpeechStatusBadge('✨ Gemini AI jonli yozmoqda', true);
       } else {
         startSpeechRecognition();
@@ -1017,6 +1100,7 @@
 
   function persistLecture(lecture) {
     const result = Store.upsertLecture(lecture);
+    scheduleFolderSync(lecture);
     if (!result.ok) {
       showToast('⚠️ Brauzer xotirasi to‘lgan, o‘zgarish saqlanmadi. Eski darslarni o‘chiring yoki .md yuklab oling.');
     }
@@ -1067,7 +1151,7 @@
   }
 
   async function finishLessonAndAnalyze() {
-    const geminiLive = hasGeminiKey();
+    const geminiLive = state.liveMode === 'gemini';
     const audioBlob = await stopRecordingAndGetBlob({ flushLive: true });
     const durationSeconds = state.elapsedSeconds;
 
@@ -1189,11 +1273,38 @@
 
       renderHistory();
       await openLecture(lecture.id);
+
+      // Faylga avtomatik saqlash (demo darsda yo'q); xato bo'lsa ham tahlil natijasi saqlanib qoladi
+      let fileInfo = null;
+      if (!fixedId) {
+        try {
+          fileInfo = await autoSaveLecture(lecture, existing ? null : audioBlob);
+        } catch {
+          fileInfo = null;
+        }
+      }
+      let fileNote = '';
+      if (fileInfo && fileInfo.mode === 'folder') {
+        fileNote = ` 📁 Faylga saqlandi: ${fileInfo.folder}${fileInfo.audio ? ' (audio bilan)' : ''}`;
+      } else if (fileInfo && fileInfo.mode === 'download') {
+        fileNote = ' 📥 Fayl yuklab olindi.';
+      }
       showToast(
         saved.ok
-          ? "Ma'ruza muvaffaqiyatli tahlil qilindi!"
-          : '⚠️ Tahlil tayyor, lekin brauzer xotirasi to‘lgani uchun saqlanmadi. .md yuklab oling yoki eski darslarni o‘chiring.'
+          ? `Ma'ruza muvaffaqiyatli tahlil qilindi!${fileNote}`
+          : `⚠️ Tahlil tayyor, lekin brauzer xotirasi to‘lgani uchun saqlanmadi.${fileNote || ' .md yuklab oling yoki eski darslarni o‘chiring.'}`
       );
+      // Dars saqlandi (audio ham): zaxira nusxa endi kerak emas
+      if (audioBlob && !existing && state.recSessionId && hasAudio) {
+        Store.clearRecSession(state.recSessionId).catch(() => {});
+        state.recSessionId = null;
+      }
+      if (audioBlob && state.recoveredFile && audioBlob === state.recoveredFile && hasAudio) {
+        Store.clearRecSession(state.recoveredSessionId).catch(() => {});
+        state.recoveredSessionId = null;
+        state.recoveredFile = null;
+      }
+      return true;
     } catch (err) {
       if (existing) {
         await openLecture(existing.id);
@@ -1201,6 +1312,7 @@
         showView('studio');
       }
       showToast((err && err.message) || 'Tahlil qilishda xatolik yuz berdi');
+      return false;
     }
   }
 
@@ -1563,6 +1675,128 @@
     container.innerHTML = html;
   }
 
+  // --- Faylga avtomatik saqlash ---
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  function lectureFileBase(lecture) {
+    const d = new Date(lecture.createdAt || Date.now());
+    const pad = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
+    return `${stamp}_${slugify(lecture.subject || 'maruza')}`;
+  }
+
+  // Tanlangan papka va yozish ruxsati bo'lsa — papka "handle"ini qaytaradi
+  async function getWritableSaveDir() {
+    if (!window.showDirectoryPicker) return null;
+    try {
+      const handle = await Store.getDirHandle();
+      if (!handle || !handle.queryPermission) return null;
+      const perm = await handle.queryPermission({ mode: 'readwrite' });
+      return perm === 'granted' ? handle : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function writeFileToDir(dir, name, blob) {
+    const fileHandle = await dir.getFileHandle(name, { create: true });
+    const writable = await fileHandle.createWritable();
+    await writable.write(blob);
+    await writable.close();
+  }
+
+  // Natija: { mode: 'folder'|'download', folder?: string, audio?: boolean } yoki null
+  async function autoSaveLecture(lecture, audioBlob) {
+    if (!state.settings.autoSaveFile) return null;
+    const base = lectureFileBase(lecture);
+    const mdBlob = new Blob([buildMarkdownExport(lecture)], { type: 'text/markdown;charset=utf-8' });
+
+    const dir = await getWritableSaveDir();
+    if (dir) {
+      try {
+        await writeFileToDir(dir, `${base}.md`, mdBlob);
+        let audioSaved = false;
+        if (audioBlob) {
+          try {
+            await writeFileToDir(dir, `${base}.${audioExtFromMime(audioBlob.type, audioBlob.name)}`, audioBlob);
+            audioSaved = true;
+          } catch {}
+        }
+        return { mode: 'folder', folder: dir.name, audio: audioSaved };
+      } catch {
+        // papkaga yozib bo'lmadi — pastda oddiy yuklab olishga o'tamiz
+      }
+    }
+    downloadBlob(mdBlob, `${base}.md`);
+    return { mode: 'download' };
+  }
+
+  // Qayd yoki belgi o'zgarsa, papkadagi fayl ham yangilanadi (faqat papka tanlangan bo'lsa)
+  let folderSyncTimer = null;
+  function scheduleFolderSync(lecture) {
+    if (!state.settings.autoSaveFile) return;
+    clearTimeout(folderSyncTimer);
+    folderSyncTimer = setTimeout(async () => {
+      try {
+        const dir = await getWritableSaveDir();
+        if (!dir) return;
+        const mdBlob = new Blob([buildMarkdownExport(lecture)], { type: 'text/markdown;charset=utf-8' });
+        await writeFileToDir(dir, `${lectureFileBase(lecture)}.md`, mdBlob);
+      } catch {}
+    }, 1500);
+  }
+
+  async function refreshSaveFolderUi() {
+    const supported = Boolean(window.showDirectoryPicker);
+    const pickBtn = $('pickSaveFolderBtn');
+    const clearBtn = $('clearSaveFolderBtn');
+    const nameEl = $('saveFolderName');
+    const noteEl = $('saveFolderNote');
+    if (!pickBtn) return;
+    pickBtn.classList.toggle('hidden', !supported);
+    if (!supported) {
+      clearBtn.classList.add('hidden');
+      nameEl.textContent = '';
+      noteEl.textContent =
+        'Bu brauzer papka tanlashni qo‘llab-quvvatlamaydi (Chrome yoki Edge kerak): har bir dars .md fayl sifatida yuklab olinadi.';
+      return;
+    }
+    let handle = null;
+    try {
+      handle = await Store.getDirHandle();
+    } catch {}
+    if (handle) {
+      const ok = (await getWritableSaveDir()) !== null;
+      nameEl.textContent = ok ? `📂 ${handle.name}` : `📂 ${handle.name} (ruxsat tugagan, qayta tanlang)`;
+      clearBtn.classList.remove('hidden');
+      noteEl.textContent = 'Darslar (matn va audio) shu papkaga jimgina saqlanadi, qaydlarni o‘zgartirsangiz fayl ham yangilanadi.';
+    } else {
+      nameEl.textContent = '';
+      clearBtn.classList.add('hidden');
+      noteEl.textContent =
+        'Papka tanlamasangiz, har bir dars .md fayl sifatida yuklab olinadi (Yuklashlar papkasiga).';
+    }
+  }
+
+  async function pickSaveFolder() {
+    if (!window.showDirectoryPicker) return;
+    try {
+      const handle = await window.showDirectoryPicker({ mode: 'readwrite', id: 'maruza-ai-save' });
+      await Store.saveDirHandle(handle);
+      showToast(`📂 Papka tanlandi: ${handle.name}`);
+    } catch (err) {
+      if (!err || err.name !== 'AbortError') showToast('Papkani tanlab bo‘lmadi.');
+    }
+    refreshSaveFolderUi();
+  }
+
   // --- Export Helpers ---
   function buildMarkdownExport(lecture) {
     const lines = [];
@@ -1648,14 +1882,56 @@
     $('saveSettingsBtn').addEventListener('click', () => {
       state.settings = Store.saveSettings({
         ...state.settings,
-        geminiApiKey: $('geminiKeyInput').value.trim(),
+        geminiApiKey: cleanApiKey($('geminiKeyInput').value),
         geminiModel: $('geminiModelSelect').value.trim() || 'gemini-flash-latest',
         speechLang: $('speechLangSelect').value,
+        autoSaveFile: $('autoSaveFileCheckbox').checked,
       });
       updateModeBadge();
       checkSpeechSupport();
       $('settingsModal').classList.add('hidden');
       showToast('Sozlamalar saqlandi');
+    });
+
+    $('testKeyBtn').addEventListener('click', async () => {
+      const btn = $('testKeyBtn');
+      const result = $('keyTestResult');
+      const key = cleanApiKey($('geminiKeyInput').value);
+      $('geminiKeyInput').value = key;
+      if (!key) {
+        result.textContent = '⚠️ Avval kalitni kiriting.';
+        return;
+      }
+      btn.disabled = true;
+      result.textContent = 'Tekshirilmoqda...';
+      try {
+        const models = await Analyzer.listModels(key);
+        if (!models.length) {
+          result.textContent = '⚠️ Kalit qabul qilindi, lekin mos model topilmadi.';
+          return;
+        }
+        $('geminiModelList').innerHTML = models.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('');
+
+        const current = $('geminiModelSelect').value.trim();
+        let note = '';
+        if (!models.includes(current) && current !== 'gemini-flash-latest' && current !== 'gemini-pro-latest') {
+          const best = Analyzer.pickBestModel(models);
+          $('geminiModelSelect').value = best;
+          note = ` "${current || '—'}" modeli mavjud emas, "${best}" tanlandi.`;
+        }
+        result.textContent = `✅ Kalit to‘g‘ri. ${models.length} ta model mavjud.${note} Saqlashni unutmang.`;
+      } catch (err) {
+        result.textContent = `❌ ${err.message || 'Kalit ishlamadi'}`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $('pickSaveFolderBtn').addEventListener('click', pickSaveFolder);
+    $('clearSaveFolderBtn').addEventListener('click', async () => {
+      await Store.clearDirHandle();
+      refreshSaveFolderUi();
+      showToast('Papka olib tashlandi');
     });
 
     $('clearApiKeyBtn').addEventListener('click', () => {
@@ -1674,6 +1950,10 @@
         );
         if (!ok) return;
         await stopRecordingAndGetBlob();
+        if (state.recSessionId) {
+          Store.clearRecSession(state.recSessionId).catch(() => {});
+          state.recSessionId = null;
+        }
         resetStudioInputs();
       }
       state.activeLectureId = null;
@@ -1757,7 +2037,7 @@
       state.sessionFinalTranscript = '';
       state.interimTranscript = '';
       updateWordCount();
-      if (!hasGeminiKey() && state.isRecording && !state.isPaused) {
+      if (state.liveMode !== 'gemini' && state.isRecording && !state.isPaused) {
         stopSpeechRecognition();
         startSpeechRecognition();
       }
@@ -1827,13 +2107,7 @@
       const lec = state.lectures.find((l) => l.id === state.activeLectureId);
       if (!lec) return;
       const md = buildMarkdownExport(lec);
-      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${slugify(lec.subject)}.md`;
-      a.click();
-      URL.revokeObjectURL(url);
+      downloadBlob(new Blob([md], { type: 'text/markdown;charset=utf-8' }), `${slugify(lec.subject)}.md`);
     });
 
     $('printBtn').addEventListener('click', () => window.print());
@@ -1857,6 +2131,52 @@
         lessonType: lec.lessonType,
       });
     });
+  }
+
+  // Oldingi sessiyada tugallanmay qolgan yozuvni topib, tiklashni taklif qiladi
+  async function checkRecoverableRecording() {
+    try {
+      const sessions = (await Store.listRecSessions()).filter((s) => s.id !== state.recSessionId);
+      if (!sessions.length) return;
+      sessions.sort((a, b) => ((b.meta && b.meta.startedAt) || 0) - ((a.meta && a.meta.startedAt) || 0));
+      const [latest, ...older] = sessions;
+      for (const old of older) await Store.clearRecSession(old.id);
+
+      if (latest.chunks < 5) {
+        await Store.clearRecSession(latest.id);
+        return;
+      }
+      const minutes = Math.max(1, Math.round(latest.chunks / 60));
+      const when = latest.meta && latest.meta.startedAt ? new Date(latest.meta.startedAt).toLocaleString('uz-UZ') : '';
+      const ok = window.confirm(
+        `Tugallanmagan yozuv topildi (taxminan ${minutes} daqiqa${when ? ', ' + when : ''}). Uni tiklab, tahlil qilasizmi?`
+      );
+      if (!ok) {
+        await Store.clearRecSession(latest.id);
+        return;
+      }
+      const loaded = await Store.loadRecSession(latest.id);
+      if (!loaded) {
+        showToast('Yozuvni tiklab bo‘lmadi.');
+        await Store.clearRecSession(latest.id);
+        return;
+      }
+      const ext = audioExtFromMime(loaded.blob.type);
+      const file = new File([loaded.blob], `tiklangan-yozuv.${ext}`, { type: loaded.blob.type });
+      state.uploadedAudioFile = file;
+      state.recoveredSessionId = latest.id;
+      state.recoveredFile = file;
+      if (loaded.meta) {
+        if (loaded.meta.subject) $('subjectInput').value = loaded.meta.subject;
+        if (loaded.meta.teacher) $('teacherInput').value = loaded.meta.teacher;
+      }
+      $('uploadedFileName').textContent = file.name;
+      $('uploadedFileSize').textContent = `(${(file.size / (1024 * 1024)).toFixed(2)} MB)`;
+      $('uploadedFileInfo').classList.remove('hidden');
+      showToast('Yozuv tiklandi. "Tahlil qilish" tugmasini bosing.');
+    } catch {
+      // IndexedDB mavjud emas yoki ochilmadi — jim o'tkazib yuboramiz
+    }
   }
 
   function bindExtraEvents() {

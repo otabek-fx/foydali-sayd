@@ -1806,3 +1806,23 @@ mark.hl-search {
   outline: 2px solid #fbbf24;
   outline-offset: 0;
 }
+
+/* --- Avtomatik saqlash sozlamasi --- */
+.autosave-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+}
+.checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.checkbox-label input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}

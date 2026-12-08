@@ -483,6 +483,8 @@
             Gemini AI orqali o‘zbek tilida yuqori aniqlikda matnga aylantiriladi va vazifalar ajratiladi.
             Kalitsiz esa brauzerning jonli nutq aniqlagichi va lokal tahlil ishlaydi.
           </small>
+          <small id="keyOriginNote" class="help-text"></small>
+          <small id="keyTestResult" class="help-text" role="status" aria-live="polite"></small>
         </div>
 
         <div class="field">
@@ -506,9 +508,23 @@
             <option value="en-US">Ingliz tili (en-US)</option>
           </select>
         </div>
+
+        <div class="field">
+          <label class="checkbox-label" for="autoSaveFileCheckbox">
+            <input id="autoSaveFileCheckbox" type="checkbox" checked />
+            Tahlildan keyin darsni faylga avtomatik saqlash
+          </label>
+          <div class="autosave-row">
+            <button id="pickSaveFolderBtn" type="button" class="btn btn-secondary btn-sm">📁 Papka tanlash</button>
+            <button id="clearSaveFolderBtn" type="button" class="btn btn-ghost btn-sm hidden">Papkani olib tashlash</button>
+            <span id="saveFolderName" class="muted"></span>
+          </div>
+          <small id="saveFolderNote" class="help-text"></small>
+        </div>
       </div>
       <div class="modal-footer">
         <button id="clearApiKeyBtn" class="btn btn-ghost">Kalitni o‘chirish</button>
+        <button id="testKeyBtn" class="btn btn-secondary">Kalitni tekshirish</button>
         <button id="saveSettingsBtn" class="btn btn-primary btn-glow">Saqlash</button>
       </div>
     </div>
